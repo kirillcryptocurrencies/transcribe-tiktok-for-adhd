@@ -23,7 +23,7 @@ try {
         $inputFile = Join-Path $fixtures $Name
         $expectedHash = (Get-FileHash -LiteralPath $inputFile -Algorithm SHA256).Hash
         $out = Join-Path $outBase ([IO.Path]::GetFileNameWithoutExtension($Name))
-        & cargo run --locked --offline -- analyze $inputFile --output $out
+        & cargo run --locked --offline -- analyze $inputFile --output $out --full
         $code = $LASTEXITCODE
         if (!(Test-Path -LiteralPath $inputFile -PathType Leaf) -or (Get-FileHash -LiteralPath $inputFile -Algorithm SHA256).Hash -ne $expectedHash) { throw "Local input was altered: $Name" }
         if (!$ExpectSuccess) {

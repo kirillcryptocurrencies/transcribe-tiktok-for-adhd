@@ -12,6 +12,8 @@ From the repository in PowerShell:
 .\scripts\vision_local_windows.ps1 -Mode bot
 ```
 
+For local analyze mode the launcher explicitly requests visual output (--frames) in addition to the original transcript; add -Full for translation and summary. The ordinary cargo run analyze command defaults to original-only and need not start a model.
+
 The launcher binds only to `127.0.0.1` on a temporary port, disables cross-origin browser access and runs the analyzer with `TTA_VISION_ENDPOINT=http://127.0.0.1:<port>/v1/chat/completions` and `TTA_VISION_MODEL=qwen-vision`. It does not configure or send text summaries to this model. Options: `-Threads 4` (default). Ctrl+C stops the foreground session; when the script exits normally or runs its `finally` handler it terminates the child. No autostart, scheduled task or background service is installed. Starting the `bot` mode or requesting a TikTok URL still requires the network; analysis of a local file with otherwise-default settings remains local. Protect the PC as usual: loopback is not an authentication boundary between local processes. Do not expose this port to the network.
 
 ## What to expect

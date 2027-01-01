@@ -82,3 +82,11 @@ Remaining: real authorized TikTok URL smoke test; compare real noisy multilingua
 
 - A real 83.3-second English-speaking video passed the current pipeline: original TXT 11.5 seconds after job output creation, Russian TXT about 2.1 seconds later, complete output 156 seconds wall time. OCR text detected on 30 frames; model descriptions returned for 8/8 selected images.
 - Domain-specific acronyms and brand names still require better ASR/translation handling. Keep original transcript available, and do not treat an advertisement's assertions as verified facts. Private source and outputs excluded.
+
+## 2027-01-01 — Original-only default, optional downstream processing
+
+- Revised product decision: default delivery is only the original-language timestamped TXT (original numbered OCR for photo posts). Translation, summary, visuals and full run are opt-in. Video-frame extraction, translation and VLM no longer run in default mode.
+- CLI flags --translate / --summary / --frames are independent and combinable; --full restores the complete output. Telegram private bot sends original TXT and 4 inline action buttons. Callback jobs are owner-bound and expire; up to 20 text-only job records are retained in memory for 60 minutes. Optional translation/summary reuse cached text, and visual jobs reacquire accessible source imagery only when needed. No persistent media cache.
+- 40 ordinary Rust tests passed (3 previously defined network/dependency-dependent smoke tests ignored in this run). Telegram mock verifies 11 cases including original-only delivery, menu/callback dispatch, authorization and expiry without a token. Five CLI modes passed output-isolation tests; original input SHA preserved.
+- Real default-only regression: previously supplied 41-second Russian video produced exactly one original TXT in 10.69 seconds; previously supplied 7-image photo carousel produced exactly one original OCR TXT in 5.44 seconds. No translation/summary/frame outputs; remaining job temporary directories = 0.
+- Full opt-in regression on RU/EN/silent synthetic clips passed with OCR and timestamps. Local visual launcher explicitly requests --frames (or -Full). Live Telegram end-to-end remains pending the token and owner ID.

@@ -6,13 +6,14 @@ Turn short-form video into something you can read at your own pace.
 
 ## What the bot is designed to deliver
 
-Send a TikTok video link (up to 30 minutes) or a direct photo-carousel link to a Telegram bot and receive the following automatically (original speech plus Russian explanations):
+Send a TikTok video link (up to 30 minutes) or a direct photo-carousel link. The default result is only the complete original-language timestamped TXT transcript (or original OCR by slide for photo posts). Then choose an optional action:
 
-1. Full timestamped transcript first, as a UTF-8 TXT document. Translate when necessary.
-2. A short summary.
-3. Timestamped scene breakdown with on-screen text, visible actions, charts, memes where the model supports them, and representative key frames. Silent clips are supported.
+- Russian translation.
+- Short text summary.
+- Visual/scene breakdown and representative key frames.
+- Full analysis (all optional outputs).
 
-For photo posts, the first two documents contain original slide OCR and its Russian version where available. Slide numbers replace timestamps; the accompanying soundtrack is not requested.
+The bot does not automatically translate or run the slow vision model. The selected output is generated on demand; the source video is not stored for later use. Photo posts use slide numbers and never fetch the accompanying soundtrack. Silent videos get a no-audio notice and the visual option is available.
 
 The project is designed for people who prefer reading to watching videos. It is not a medical tool or treatment for ADHD. The first release is a private single-user test; public access comes after security, quality and resource limits are verified. See [requirements.md](requirements.md).
 
@@ -31,9 +32,11 @@ python -I scripts/text_setup.py
 cargo test --locked
 cargo run --locked -- doctor
 cargo run --locked -- analyze "C:\path\to\video.mp4" --output "data\example-result"
+# Explicit optional actions (choose a new output directory each time):
+# --translate, --summary, --frames, or --full
 ```
 
-Create the output's parent directory first; the output directory itself must be new. A local input is never deleted. The analyzer generates transcript_original.txt immediately after ASR, then transcript.txt (Russian version), before starting the frame pass, followed by summary.txt, scenes.txt, report.json and sampled key frames plus timestamp captions in frames/. The per-job workspace is removed after processing, including on ordinary error paths. Outputs are local and ignored by Git.
+Create the output's parent directory first; the output directory itself must be new. A local input is never deleted. By default the analyzer generates transcript_original.txt immediately after ASR (or OCR for a photo post). Optional CLI flags add the Russian version transcript.txt, summary.txt, scenes.txt, report.json and sampled key frames in frames/ as requested. The complete previous workflow is available with --full. The per-job workspace is removed after processing, including on ordinary error paths. Outputs are local and ignored by Git.
 
 The verified Windows setup uses locally installed FFmpeg, ffprobe and yt-dlp from pinned releases. Override their executable paths with FFMPEG_BIN, FFPROBE_BIN and YTDLP_BIN. Other operating systems can supply equivalent binaries on PATH, but are not yet fully tested.
 
@@ -65,7 +68,7 @@ After obtaining a bot token from Telegram's official BotFather, set TELEGRAM_BOT
 cargo run --locked -- bot
 ```
 
-Only the allowlisted user's private chat is accepted. There is no public registration or webhook. The bot uses long polling and sends the original TXT, then the Russian TXT, before summary, scene analysis and images. A real-token end-to-end test is still required.
+Only the allowlisted user's private chat is accepted. There is no public registration or webhook. The bot uses long polling, sends the original TXT followed by an inline keyboard, and runs the chosen optional stage when pressed. No source media is retained for later buttons. The private bot keeps up to 20 text-only job records in memory for 60 minutes; translation and summary reuse the original evidence, while a requested visual analysis fetches the source again. A bot restart or expired button requires sending the link again. A real-token end-to-end test is still required.
 
 ### Current limits and privacy
 

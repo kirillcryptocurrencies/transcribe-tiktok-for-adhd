@@ -1,9 +1,10 @@
-# Start a temporary loopback-only VLM for one local CLI analysis (or a bot session).
+﻿# Start a temporary loopback-only VLM for one local CLI analysis (or a bot session).
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][ValidateSet('analyze','bot')][string]$Mode,
   [string]$InputFile,
   [string]$OutputDir,
+  [switch]$Full,
   [ValidateRange(1,16)][int]$Threads=4
 )
 $ErrorActionPreference='Stop'
@@ -42,7 +43,10 @@ try {
     if(-not $ready){throw 'Local vision server startup timed out.'}
     $env:TTA_VISION_ENDPOINT="$base/v1/chat/completions";$env:TTA_VISION_MODEL='qwen-vision'
     [Environment]::SetEnvironmentVariable('TTA_VISION_API_KEY',$null,'Process')
-    if($Mode -eq 'analyze'){ & cargo run --locked --offline -- analyze $InputFile --output $OutputDir }
+    if($Mode -eq 'analyze'){
+        if($Full){ & cargo run --locked --offline -- analyze $InputFile --output $OutputDir --full }
+        else{ & cargo run --locked --offline -- analyze $InputFile --output $OutputDir --frames }
+    }
     else{ & cargo run --locked --offline -- bot }
     if($LASTEXITCODE -ne 0){throw "Analyzer exit code: $LASTEXITCODE"}
 }

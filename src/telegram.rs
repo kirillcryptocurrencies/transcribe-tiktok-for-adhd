@@ -5,21 +5,89 @@ use anyhow::{anyhow, bail, ensure, Result};
 use reqwest::blocking::{multipart, Client, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{hash_map::RandomState, VecDeque};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::io::Read;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TEXT_LIMIT: usize = 3900; // UTF-16 units, deliberately below Telegram's limit.
 const CAPTION_LIMIT: usize = 1000;
 const RESPONSE_BYTES: u64 = 1 << 20;
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PHOTO_BYTES: u64 = 9_000_000;
-const HELP: &str = "Пришли ссылку на доступное видео TikTok до 30 минут или фотокарусель. Сначала придёт оригинальный транскрипт в TXT, потом русский перевод в TXT, затем выжимка и разбор с кадрами.";
-const ACK: &str = "Ссылка принята. Готовлю оригинальный транскрипт, затем перевод и разбор кадров.";
+const HELP: &str = "Пришли одну ссылку на TikTok до 30 минут или на фотокарусель. По умолчанию пришлю TXT на языке оригинала. Перевод, выжимку, разбор кадров и полный разбор можно запросить отдельно кнопкой.";
+const ACK: &str = "Ссылка принята. Готовлю текст на языке оригинала.";
 const JOB_ERROR: &str = "Не удалось получить или обработать этот TikTok. Проверь доступность ссылки и длительность до 30 минут. Если ролик подходит, проверь локальные инструменты через doctor.";
-const PARTIAL_ERROR: &str = "Транскрипт уже отправлен. Остальной разбор не удалось завершить.";
+const PARTIAL_ERROR: &str = "Оригинал уже отправлен. Дополнительную обработку не удалось завершить.";
+const STALE: &str = "Это меню устарело. Пришли ссылку ещё раз.";
+const INVALID: &str = "Эта кнопка недоступна.";
+const JOB_TTL: Duration = Duration::from_secs(60 * 60);
+const MAX_JOBS: usize = 20;
+
+/// The sole automatic action is Original; all others require a validated click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action { Original, Translate, Summary, Visual, Full }
+
+const OPTIONS: [(Action, &str, &str); 4] = [
+    (Action::Translate, "ru", "Перевод на русский"),
+    (Action::Summary, "sum", "Краткая выжимка"),
+    (Action::Visual, "vis", "Кадры и визуальный разбор"),
+    (Action::Full, "all", "Полный разбор"),
+];
+
+struct Job {
+    id: u64,
+    owner: i64,
+    url: String,
+    inserted: Instant,
+}
+
+// No local source media or transcript stored here. IDs are per-process and
+// opaque, not encodings of profile names, links or user IDs. Authorization is
+// independent of the ID. Old menus safely expire on eviction or restart.
+#[derive(Default)]
+struct Jobs {
+    list: VecDeque<Job>,
+    seq: u64,
+    salt: RandomState,
+}
+impl Jobs {
+    fn prune(&mut self, now: Instant) {
+        while self.list.front().is_some_and(|j| now.saturating_duration_since(j.inserted) >= JOB_TTL) {
+            self.list.pop_front();
+        }
+    }
+
+    fn add(&mut self, owner: i64, url: &str, now: Instant) -> u64 {
+        self.prune(now);
+        if self.list.len() >= MAX_JOBS { self.list.pop_front(); }
+        let id = loop {
+            self.seq = self.seq.wrapping_add(1);
+            let id = self.salt.hash_one(self.seq);
+            if !self.list.iter().any(|j| j.id == id) { break id; }
+        };
+        self.list.push_back(Job { id, owner, url: url.to_owned(), inserted: now });
+        id
+    }
+
+    fn get(&mut self, owner: i64, id: u64, now: Instant) -> Option<&str> {
+        self.prune(now);
+        self.list.iter().find(|j| j.id == id && j.owner == owner).map(|j| j.url.as_str())
+    }
+}
+
+fn button_data(id: u64, code: &str) -> String { format!("tt:{id:016x}:{code}") }
+fn parse_button(data: &str) -> Option<(u64, Action)> {
+    let (id, code) = data.strip_prefix("tt:")?.split_once(':')?;
+    if id.len() != 16 || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return None;
+    }
+    let id = u64::from_str_radix(id, 16).ok()?;
+    OPTIONS.iter().find(|(_, key, _)| *key == code).map(|(action, _, _)| (id, *action))
+}
 
 #[derive(Deserialize)]
 struct Message {
@@ -42,6 +110,22 @@ struct Chat {
 struct Update {
     update_id: i64,
     message: Option<Message>,
+    callback_query: Option<Callback>,
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    id: String,
+    from: User,
+    message: Option<Message>,
+    data: Option<String>,
+}
+
+impl Callback {
+    fn authorized(&self, user: i64) -> bool {
+        !self.from.is_bot && self.from.id == user
+            && self.message.as_ref().is_some_and(|m| m.chat.kind == "private" && m.chat.id == user)
+    }
 }
 
 impl Message {
@@ -135,7 +219,7 @@ impl Api {
     }
 
     fn poll(&self, offset: Option<i64>) -> Result<Vec<Update>> {
-        let mut data = json!({"limit": 1, "timeout": 25, "allowed_updates": ["message"]});
+        let mut data = json!({"limit": 1, "timeout": 25, "allowed_updates": ["message", "callback_query"]});
         if let Some(id) = offset { data["offset"] = json!(id); }
         for attempt in 0..6 {
             match self.execute(self.post("getUpdates").json(&data)) {
@@ -158,6 +242,27 @@ impl Api {
         self.send(|| self.post("sendMessage").json(&json!({
             "chat_id": chat, "text": text, "link_preview_options": {"is_disabled": true}
         })))
+    }
+
+    fn menu(&self, chat: i64, job: u64) -> Result<()> {
+        let buttons: Vec<_> = OPTIONS.iter().map(|(_, code, label)| {
+            json!({"text": label, "callback_data": button_data(job, code)})
+        }).collect();
+        self.send(|| self.post("sendMessage").json(&json!({
+            "chat_id": chat, "text": "Если нужно, выбери дополнение. Кнопки действуют до часа.",
+            "reply_markup": {"inline_keyboard": [&buttons[..2], &buttons[2..]]}
+        })))
+    }
+
+    fn answer_button(&self, id: &str, text: &str) -> Result<()> {
+        match self.send(|| self.post("answerCallbackQuery").json(&json!({
+            "callback_query_id": id, "text": text
+        }))) {
+            // Callback acknowledgments expire quickly, especially while a long
+            // job monopolizes the single worker. This isn't a polling failure.
+            Err(e) if matches!(e.downcast_ref::<ApiError>(), Some(ApiError::Http(400, _))) => Ok(()),
+            other => other,
+        }
     }
 
     fn file(&self, chat: i64, text: &str, name: &'static str, caption: &'static str) -> Result<()> {
@@ -210,12 +315,13 @@ fn chunks(mut s: &str, max: usize) -> Vec<&str> {
 pub struct TelegramSink<'a> {
     api: &'a Api,
     chat: i64,
+    action: Action,
     original_sent: bool,
     transcript_sent: bool,
 }
 impl TelegramSink<'_> {
     pub fn send_original(&mut self, text: &str) -> Result<()> {
-        ensure!(!self.original_sent, "Original transcript was already sent");
+        ensure!(self.action == Action::Original && !self.original_sent, "Original transcript was already sent");
         let text = if text.trim().is_empty() { "Речь не обнаружена." } else { text };
         self.api.file(self.chat, text, "transcript_original.txt", "Оригинальный транскрипт")?;
         self.original_sent = true;
@@ -223,7 +329,7 @@ impl TelegramSink<'_> {
     }
 
     pub fn send_transcript(&mut self, text: &str) -> Result<()> {
-        ensure!(self.original_sent, "Deliver the original transcript first");
+        ensure!(self.original_sent && matches!(self.action, Action::Translate | Action::Full), "Translation not requested");
         ensure!(!self.transcript_sent, "Transcript was already sent");
         let text = if text.trim().is_empty() { "Речь не обнаружена." } else { text };
         self.api.file(self.chat, text, "transcript_ru.txt", "Русская версия транскрипта")?;
@@ -232,7 +338,7 @@ impl TelegramSink<'_> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<()> {
-        ensure!(self.transcript_sent, "Deliver the transcript before analysis");
+        ensure!(self.original_sent && self.action != Action::Original, "Analysis not requested");
         ensure!(!text.trim().is_empty(), "Empty analysis");
         ensure!(text.len() <= MAX_DOCUMENT_BYTES, "Report exceeded the local output limit");
         if text.encode_utf16().count() > 3 * TEXT_LIMIT {
@@ -245,7 +351,7 @@ impl TelegramSink<'_> {
     }
 
     pub fn send_photo(&mut self, path: &Path, caption: &str) -> Result<()> {
-        ensure!(self.transcript_sent, "Deliver the transcript before key frames");
+        ensure!(self.original_sent && matches!(self.action, Action::Visual | Action::Full), "Key frames not requested");
         let file = std::fs::File::open(path).map_err(|_| anyhow!("Cannot open key frame"))?;
         let mut bytes = Vec::new();
         file.take(MAX_PHOTO_BYTES + 1).read_to_end(&mut bytes)
@@ -269,10 +375,8 @@ impl TelegramSink<'_> {
     }
 }
 
-fn handle<F>(api: &Api, user: i64, msg: &Message, handler: &mut F) -> Result<()>
-where F: FnMut(&str, &mut TelegramSink<'_>) -> Result<()> {
-    // Drop rather than acknowledge third-party messages or private messages
-    // exposed to this bot in a group/channel. No downloads before both checks.
+fn handle<F>(api: &Api, user: i64, msg: &Message, jobs: &mut Jobs, handler: &mut F) -> Result<()>
+where F: FnMut(&str, Action, &mut TelegramSink<'_>) -> Result<()> {
     if !msg.authorized(user) { return Ok(()); }
     let text = msg.text.as_deref().unwrap_or("").trim();
     if matches!(text, "/start" | "/help") { return api.message(user, HELP); }
@@ -280,27 +384,50 @@ where F: FnMut(&str, &mut TelegramSink<'_>) -> Result<()> {
         return api.message(user, "Нужна одна HTTPS-ссылка на ролик или фотокарусель TikTok. Другие платформы, произвольные адреса и файлы в этом режиме не принимаются.");
     }
     api.message(user, ACK)?;
-    let mut sink = TelegramSink { api, chat: user, original_sent: false, transcript_sent: false };
-    match handler(text, &mut sink) {
-        Ok(()) if sink.transcript_sent => Ok(()),
-        _ => {
-            // The handler may wrap tool errors with URLs, file paths or keys.
-            // Do not leak its diagnostic strings into Telegram or stderr.
-            api.message(user, if sink.original_sent { PARTIAL_ERROR } else { JOB_ERROR })
+    let mut sink = TelegramSink { api, chat: user, action: Action::Original, original_sent: false, transcript_sent: false };
+    match handler(text, Action::Original, &mut sink) {
+        Ok(()) if sink.original_sent => {
+            let id = jobs.add(user, text, Instant::now());
+            api.menu(user, id)
         }
+        // Never leak pipeline diagnostics containing file paths or credentials.
+        _ => api.message(user, if sink.original_sent { PARTIAL_ERROR } else { JOB_ERROR }),
     }
 }
 
-/// Runs one job at a time; Telegram queues later messages while it processes a
+fn handle_button<F>(api: &Api, user: i64, cb: &Callback, jobs: &mut Jobs, handler: &mut F) -> Result<()>
+where F: FnMut(&str, Action, &mut TelegramSink<'_>) -> Result<()> {
+    if cb.id.is_empty() || cb.id.len() > 256 { return Ok(()); }
+    if !cb.authorized(user) { return api.answer_button(&cb.id, INVALID); }
+    let Some((id, action)) = cb.data.as_deref().and_then(parse_button) else {
+        return api.answer_button(&cb.id, INVALID);
+    };
+    let Some(url) = jobs.get(user, id, Instant::now()) else {
+        return api.answer_button(&cb.id, STALE);
+    };
+    api.answer_button(&cb.id, "Готовлю выбранное дополнение.")?;
+    let mut sink = TelegramSink { api, chat: user, action, original_sent: true, transcript_sent: false };
+    if handler(url, action, &mut sink).is_err() { api.message(user, PARTIAL_ERROR)?; }
+    Ok(())
+}
+
+/// Runs one job at a time; Telegram queues later updates while it processes a
 /// clip. A crash before the next poll may replay the last update on restart.
 pub fn run_bot<F>(mut handler: F) -> Result<()>
-where F: FnMut(&str, &mut TelegramSink<'_>) -> Result<()> {
+where F: FnMut(&str, Action, &mut TelegramSink<'_>) -> Result<()> {
     let (api, user) = Api::from_env()?;
+    let mut jobs = Jobs::default();
     let mut offset = None;
     loop {
+        jobs.prune(Instant::now());
         for update in api.poll(offset)? {
             offset = Some(update.update_id.checked_add(1).ok_or_else(|| anyhow!("Invalid update ID"))?);
-            if let Some(msg) = update.message { handle(&api, user, &msg, &mut handler)?; }
+            let result = if let Some(cb) = update.callback_query {
+                handle_button(&api, user, &cb, &mut jobs, &mut handler)
+            } else if let Some(msg) = update.message {
+                handle(&api, user, &msg, &mut jobs, &mut handler)
+            } else { Ok(()) };
+            if result.is_err() { eprintln!("Telegram delivery failed; continuing polling."); }
         }
     }
 }
@@ -393,33 +520,129 @@ mod tests {
     }
 
     #[test]
-    fn private_job_posts_ack_then_txt_then_analysis() {
+    fn private_job_sends_only_original_then_opt_in_menu() {
         let ok = ("200 OK", r#"{"ok":true,"result":{}}"#);
-        let (api, calls, server) = mock_api(vec![ok, ok, ok, ok]);
-        let m = msg(42, 42, "private", "https://www.tiktok.com/@demo/video/1234567890123456789");
-        handle(&api, 42, &m, &mut |_, sink: &mut TelegramSink<'_>| {
+        let (api, calls, server) = mock_api(vec![ok; 3]);
+        let url = "https://www.tiktok.com/@demo/video/1234567890123456789";
+        let m = msg(42, 42, "private", url);
+        let mut jobs = Jobs::default();
+        let mut actions = vec![];
+        handle(&api, 42, &m, &mut jobs, &mut |link, action, sink: &mut TelegramSink<'_>| {
+            actions.push(action);
+            assert_eq!(link, url);
             assert!(sink.send_text("premature").is_err());
-            assert!(sink.send_transcript("premature").is_err());
             sink.send_original("00:00 Hello")?;
-            assert!(sink.send_text("premature").is_err());
-            sink.send_transcript("00:00 Привет")?;
-            sink.send_text("Главная мысль.")
+            assert!(sink.send_original("duplicate").is_err());
+            assert!(sink.send_transcript("unrequested").is_err());
+            assert!(sink.send_text("unrequested").is_err());
+            assert!(sink.send_photo(Path::new("not-a-frame"), "unrequested").is_err());
+            Ok(())
         }).unwrap();
         server.join().unwrap();
+        assert_eq!(actions, [Action::Original]);
         let bodies: Vec<_> = calls.iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-        assert_eq!(bodies.len(), 4);
+        assert_eq!(bodies.len(), 3);
         assert!(bodies[0].starts_with("POST /bot0:fixture/sendMessage "));
         assert!(bodies[1].starts_with("POST /bot0:fixture/sendDocument "));
         assert!(bodies[1].contains("transcript_original.txt") && bodies[1].contains("00:00 Hello"));
-        assert!(bodies[2].starts_with("POST /bot0:fixture/sendDocument "));
-        assert!(bodies[2].contains("transcript_ru.txt") && bodies[2].contains("00:00 Привет"));
-        assert!(bodies[3].starts_with("POST /bot0:fixture/sendMessage "));
-        assert!(bodies[3].contains("Главная мысль."));
+        assert!(bodies[2].starts_with("POST /bot0:fixture/sendMessage "));
+        let menu: Value = serde_json::from_str(bodies[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let rows = menu.pointer("/reply_markup/inline_keyboard").unwrap().as_array().unwrap();
+        let buttons: Vec<_> = rows.iter().flat_map(|r| r.as_array().unwrap()).collect();
+        assert_eq!(buttons.len(), 4);
+        for (i, button) in buttons.iter().enumerate() {
+            let data = button["callback_data"].as_str().unwrap();
+            assert!(data.len() < 64 && !data.contains("demo"));
+            let (id, act) = parse_button(data).unwrap();
+            assert_eq!(act, OPTIONS[i].0);
+            assert_eq!(jobs.get(42, id, Instant::now()), Some(url));
+        }
     }
 
+    fn callback(sender: i64, chat: i64, kind: &str, data: &str) -> Callback {
+        serde_json::from_value(json!({
+            "id": "test-query", "from": {"id": sender, "is_bot": false},
+            "message": {"chat": {"id": chat, "type": kind}}, "data": data
+        })).unwrap()
+    }
 
     #[test]
-    fn poll_limits_to_messages_and_invalid_token_is_redacted() {
+    fn each_valid_click_dispatches_only_that_action_with_no_second_original() {
+        let ok = ("200 OK", r#"{"ok":true,"result":{}}"#);
+        let (api, calls, server) = mock_api(vec![ok; 8]);
+        let mut jobs = Jobs::default();
+        let url = "https://vt.tiktok.com/fixture";
+        let id = jobs.add(42, url, Instant::now());
+        let mut actions = vec![];
+        for (expected, code, _) in OPTIONS {
+            let cb = callback(42, 42, "private", &button_data(id, code));
+            handle_button(&api, 42, &cb, &mut jobs, &mut |link, action, sink| {
+                assert_eq!(link, url);
+                assert_eq!(action, expected);
+                actions.push(action);
+                assert!(sink.send_original("duplicate").is_err());
+                if action == Action::Translate { sink.send_transcript("Перевод") }
+                else { sink.send_text("Дополнение") }
+            }).unwrap();
+        }
+        server.join().unwrap();
+        assert_eq!(actions, [Action::Translate, Action::Summary, Action::Visual, Action::Full]);
+        let bodies: Vec<_> = calls.iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+        assert_eq!(bodies.len(), 8);
+        for (i, body) in bodies.iter().enumerate() {
+            if i % 2 == 0 { assert!(body.starts_with("POST /bot0:fixture/answerCallbackQuery ")); }
+            else if i == 1 { assert!(body.contains("transcript_ru.txt")); }
+            else { assert!(body.contains("Дополнение")); }
+            assert!(!body.contains("transcript_original.txt"));
+        }
+    }
+
+    #[test]
+    fn foreign_chats_senders_expired_and_malformed_buttons_never_dispatch_jobs() {
+        let ok = ("200 OK", r#"{"ok":true,"result":true}"#);
+        let (api, calls, server) = mock_api(vec![ok; 7]);
+        let mut jobs = Jobs::default();
+        let now = Instant::now();
+        let expired = jobs.add(42, "old", now.checked_sub(JOB_TTL).unwrap());
+        let current = jobs.add(42, "new", now);
+        let foreign = jobs.add(86, "foreign", now);
+        let key = button_data(current, "ru");
+        let mut bot = callback(42, 42, "private", &key);
+        bot.from.is_bot = true;
+        for cb in [
+            callback(42, 42, "group", &key), callback(87, 42, "private", &key),
+            callback(42, 87, "private", &key), bot, callback(42, 42, "private", &button_data(expired, "ru")),
+            callback(42, 42, "private", &button_data(foreign, "ru")), callback(42, 42, "private", &button_data(current, "unknown")),
+        ] {
+            handle_button(&api, 42, &cb, &mut jobs, &mut |_, _, _| panic!("unapproved")).unwrap();
+        }
+        server.join().unwrap();
+        let bodies: Vec<_> = calls.iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+        assert_eq!(bodies.len(), 7);
+        assert!(bodies.iter().all(|b| b.starts_with("POST /bot0:fixture/answerCallbackQuery ")));
+        assert!(bodies[4].contains(STALE));
+        assert!(bodies[5].contains(STALE));
+        assert!(bodies[6].contains(INVALID));
+        for data in ["", "tt::ru", "tt:0:sum", "tt:bad:vis", "tt:0123456789abcdef:all:false",
+                     "tt:0000000000000001:original", "tt:0000000000000001:"] {
+            assert!(parse_button(data).is_none());
+        }
+    }
+
+    #[test]
+    fn in_memory_jobs_are_bounded_by_count_and_age() {
+        let mut jobs = Jobs::default();
+        let now = Instant::now();
+        let first = jobs.add(42, "first", now);
+        for _ in 0..MAX_JOBS { jobs.add(42, "later", now); }
+        assert_eq!(jobs.list.len(), MAX_JOBS);
+        assert!(jobs.get(42, first, now).is_none());
+        jobs.prune(now + JOB_TTL);
+        assert!(jobs.list.is_empty());
+    }
+
+    #[test]
+    fn poll_limits_to_messages_and_callbacks_and_invalid_token_is_redacted() {
         let (api, calls, server) = mock_api(vec![
             ("200 OK", r#"{"ok":true,"result":[{"update_id":100}]}"#),
             ("401 Unauthorized", r#"{"ok":false,"description":"secret_leak"}"#),
@@ -430,7 +653,7 @@ mod tests {
         assert!(!error.contains("fixture") && !error.contains("secret_leak"));
         server.join().unwrap();
         let requests: Vec<_> = calls.iter().collect();
-        assert!(String::from_utf8_lossy(&requests[0]).contains("\"allowed_updates\":[\"message\"]"));
+        assert!(String::from_utf8_lossy(&requests[0]).contains("\"allowed_updates\":[\"message\",\"callback_query\"]"));
         assert!(String::from_utf8_lossy(&requests[1]).contains("\"offset\":101"));
     }
 
@@ -439,7 +662,7 @@ mod tests {
         let ok = ("200 OK", r#"{"ok":true,"result":{}}"#);
         let (api, calls, server) = mock_api(vec![ok]);
         let m = msg(42, 42, "private", "https://example.org/a-video");
-        handle(&api, 42, &m, &mut |_, _| panic!("must not process non-TikTok links")).unwrap();
+        handle(&api, 42, &m, &mut Jobs::default(), &mut |_, _, _| panic!("must not process non-TikTok links")).unwrap();
         server.join().unwrap();
         let req = String::from_utf8(calls.recv().unwrap()).unwrap();
         assert!(req.contains("Нужна одна HTTPS-ссылка"));
@@ -452,7 +675,7 @@ mod tests {
         let mut frame = tempfile::NamedTempFile::new().unwrap();
         // Tiny synthetic fixture; test the wire envelope, not an image decoder.
         frame.write_all(b"\x89PNG\r\n\x1a\nexample").unwrap();
-        let mut sink = TelegramSink { api: &api, chat: 42, original_sent: true, transcript_sent: true };
+        let mut sink = TelegramSink { api: &api, chat: 42, action: Action::Visual, original_sent: true, transcript_sent: false };
         sink.send_photo(frame.path(), &"a".repeat(1400)).unwrap();
         server.join().unwrap();
         let packet = calls.recv().unwrap();
@@ -468,7 +691,7 @@ mod tests {
         let ok = ("200 OK", r#"{"ok":true,"result":{}}"#);
         let (api, calls, server) = mock_api(vec![ok, ok, ok]);
         let m = msg(42, 42, "private", "https://www.tiktok.com/@demo/video/1234567890123456789");
-        handle(&api, 42, &m, &mut |_, sink: &mut TelegramSink<'_>| {
+        handle(&api, 42, &m, &mut Jobs::default(), &mut |_, _, sink: &mut TelegramSink<'_>| {
             sink.send_original("")?;
             bail!("sensitive_path_and_credential")
         }).unwrap();
