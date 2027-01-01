@@ -71,3 +71,9 @@ Remaining: real authorized TikTok URL smoke test; compare real noisy multilingua
 - OCR auto-selects installed English/Russian Windows engines, with explicit TTA_OCR_LANG override. Verified actual 7/7 English slides match the English recognizer; checked Russian and bilingual synthetic images. Normalized apostrophes/confusable OCR punctuation only for translation and split sentences. Real local translation regression now retains negation for curly apostrophe and OCR bullet contractions.
 - Final real carousel run, auto OCR and local translation only: ~10.3 seconds wall including build, 7/7 OCR and 7/7 translated, source audio not requested, slide numbering preserved. Corrected previously reversed negation in a real sentence. Original OCR remains unchanged in its own TXT. Generated private outputs and source link not in Git.
 - 34 regular Rust tests passed; the real photo ingestion and local translation smoke tests passed separately (alongside the previous FFmpeg duration smoke). Live Telegram still pending; semantic captions and generative text summaries need stronger models and quality testing.
+
+## Short-link regression on a second real video
+
+- A public short TikTok URL resolved and completed through the normal video path (41.4-second Russian-speaking video). Original ASR text was available 10.5 seconds after job output creation; Russian version required no translation.
+- Complete run took 176.6 seconds including startup. OCR text was present for 34 sampled frames, 7/8 selected images received a model description, and 12 representative frames were delivered. The single model failure did not stop the rest of the report.
+- Visual inference is the current latency bottleneck. Next optimization: detect near-duplicate frames and prioritize scene/text changes; keep transcript delivery early. Private source link and outputs not committed.
