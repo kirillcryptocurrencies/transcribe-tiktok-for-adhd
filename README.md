@@ -6,7 +6,7 @@ Turn short-form video into something you can read at your own pace.
 
 ## What the bot is designed to deliver
 
-Send a TikTok link (up to 30 minutes) to a Telegram bot and receive the following automatically, in Russian:
+Send a TikTok link (up to 30 minutes) to a Telegram bot and receive the following automatically (original speech plus Russian explanations):
 
 1. Full timestamped transcript first, as a UTF-8 TXT document. Translate when necessary.
 2. A short summary.
@@ -31,7 +31,7 @@ cargo run --locked -- doctor
 cargo run --locked -- analyze "C:\path\to\video.mp4" --output "data\example-result"
 ```
 
-Create the output's parent directory first; the output directory itself must be new. A local input is never deleted. The analyzer generates transcript.txt before starting the frame pass, followed by summary.txt, scenes.txt, report.json and sampled key frames plus timestamp captions in frames/. The per-job workspace is removed after processing, including on ordinary error paths. Outputs are local and ignored by Git.
+Create the output's parent directory first; the output directory itself must be new. A local input is never deleted. The analyzer generates transcript_original.txt immediately after ASR, then transcript.txt (Russian version), before starting the frame pass, followed by summary.txt, scenes.txt, report.json and sampled key frames plus timestamp captions in frames/. The per-job workspace is removed after processing, including on ordinary error paths. Outputs are local and ignored by Git.
 
 The verified Windows setup uses locally installed FFmpeg, ffprobe and yt-dlp from pinned releases. Override their executable paths with FFMPEG_BIN, FFPROBE_BIN and YTDLP_BIN. Other operating systems can supply equivalent binaries on PATH, but are not yet fully tested.
 
@@ -63,7 +63,7 @@ After obtaining a bot token from Telegram's official BotFather, set TELEGRAM_BOT
 cargo run --locked -- bot
 ```
 
-Only the allowlisted user's private chat is accepted. There is no public registration or webhook. The bot uses long polling and sends the TXT document before summary, scene analysis and images. A real-token end-to-end test is still required.
+Only the allowlisted user's private chat is accepted. There is no public registration or webhook. The bot uses long polling and sends the original TXT, then the Russian TXT, before summary, scene analysis and images. A real-token end-to-end test is still required.
 
 ### Current limits and privacy
 

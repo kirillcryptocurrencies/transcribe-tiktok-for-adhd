@@ -179,6 +179,16 @@ fn local_en_ru(texts:&[String])->Result<Vec<String>>{
     Ok(out)
 }
 
+/// Render the ASR evidence in the detected source language, before translation.
+pub fn original_transcript(source: &Transcript) -> String {
+    let texts: Vec<_> = source.segments.iter().map(|s| one_line(&s.text)).collect();
+    if texts.iter().all(String::is_empty) {
+        return "Речь не обнаружена.\n".into();
+    }
+    let title = format!("Оригинальный транскрипт · язык ASR: {}", source.language);
+    render(source, &texts, &title, None, false).txt
+}
+
 pub fn prepare_transcript(source: &Transcript) -> Result<PreparedText> {
     let texts:Vec<_>=source.segments.iter().map(|s|one_line(&s.text)).collect();
     if texts.iter().all(String::is_empty) {
@@ -319,6 +329,17 @@ mod tests{
         assert!(decode_translations(r#"[{"id":2,"text":"привет"},{"id":3,"text":""}]"#,2,&source).is_err());
     }
     #[test] fn clock_exact(){assert_eq!(stamp(65.123),"01:05.123");}
+    #[test]
+    fn original_preserves_source_content_and_timestamps() {
+        let t = Transcript { language: "en".into(), segments: vec![crate::asr::Segment {
+            start: 0.125, end: 2.5, text: "Hello, my friend.".into()
+        }] };
+        let out = original_transcript(&t);
+        assert!(out.contains("Hello, my friend."));
+        assert!(out.contains("[00:00.125–00:02.500]") || out.contains("[00:00.125-00:02.500]"));
+        assert!(out.contains("en"));
+    }
+
     #[test] fn evidence_whitelist(){
         let v=json!({"frames":[{"timestamp_s":3.0,"ocr_text":"20%","raw_path":"PRIVATE","image":"base64"}],"key":"PRIVATE"});
         let out=visual_lines(&v).join(" ");

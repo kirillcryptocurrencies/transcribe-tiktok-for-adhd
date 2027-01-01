@@ -32,12 +32,15 @@ try {
             return
         }
         if ($code -ne 0) { throw "Analyzer failed on $Name (exit $code). For foreign speech, a Russian translation provider may be needed." }
-        foreach ($part in @('transcript.txt','summary.txt','scenes.txt','report.json')) {
+        foreach ($part in @('transcript_original.txt','transcript.txt','summary.txt','scenes.txt','report.json')) {
             $f = Join-Path $out $part
             if (!(Test-Path -LiteralPath $f -PathType Leaf) -or (Get-Item -LiteralPath $f).Length -eq 0) { throw "Missing or empty: $f" }
         }
         $reportText = [IO.File]::ReadAllText((Join-Path $out 'report.json'))
         $report = $reportText | ConvertFrom-Json
+        $original = [IO.File]::ReadAllText((Join-Path $out 'transcript_original.txt'), [Text.UTF8Encoding]::new($false,$true))
+        if ((Get-Item -LiteralPath (Join-Path $out 'transcript_original.txt')).LastWriteTimeUtc -gt (Get-Item -LiteralPath (Join-Path $out 'transcript.txt')).LastWriteTimeUtc) { throw "Original was not delivered first: $Name" }
+        if ($Name -eq 'chart-spoken-en.mp4' -and $original -notmatch '(?i)apples') { throw "English source text missing: $Name" }
         $txt = [IO.File]::ReadAllText((Join-Path $out 'transcript.txt'), [Text.UTF8Encoding]::new($false,$true))
         if ($txt -notmatch '[А-Яа-яЁё]') {throw "Transcript must contain Russian text or a Russian no-speech notice: $Name"}
         if ($Name -like 'chart-spoken-*') {

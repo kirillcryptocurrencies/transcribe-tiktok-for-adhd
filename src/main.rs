@@ -12,6 +12,7 @@ use std::process::{Command, ExitCode};
 use text_analysis::PreparedText;
 
 trait Delivery {
+    fn original(&mut self, text: &str) -> Result<()>;
     fn transcript(&mut self, text: &str) -> Result<()>;
     fn summary(&mut self, text: &str) -> Result<()>;
     fn scenes(&mut self, text: &str) -> Result<()>;
@@ -30,9 +31,14 @@ impl LocalDelivery {
 }
 
 impl Delivery for LocalDelivery {
+    fn original(&mut self, text: &str) -> Result<()> {
+        self.write("transcript_original.txt", text)?;
+        println!("Оригинальный транскрипт сохранён первым.");
+        Ok(())
+    }
     fn transcript(&mut self, text: &str) -> Result<()> {
         self.write("transcript.txt", text)?;
-        println!("Транскрипт сохранён первым.");
+        println!("Русский транскрипт сохранён.");
         Ok(())
     }
     fn summary(&mut self, text: &str) -> Result<()> {
@@ -60,6 +66,9 @@ impl Delivery for LocalDelivery {
 }
 
 impl Delivery for telegram::TelegramSink<'_> {
+    fn original(&mut self, text: &str) -> Result<()> {
+        self.send_original(text)
+    }
     fn transcript(&mut self, text: &str) -> Result<()> {
         self.send_transcript(text)
     }
@@ -116,27 +125,41 @@ fn run_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
     })?;
     let mut warnings = Vec::<String>::new();
     let mut speech_ok = true;
-    let transcript = if let Some(ref audio) = prepared.audio {
+    let raw = if let Some(ref audio) = prepared.audio {
         match asr::transcribe(audio) {
-            Ok(raw) => match text_analysis::prepare_transcript(&raw) {
-                Ok(text) => text,
-                Err(_) => {
-                    speech_ok = false;
-                    warnings.push("Не удалось подготовить русский транскрипт.".into());
-                    PreparedText { txt: "Не удалось подготовить транскрипт. Результат недоступен.".into(), is_russian: false, note: Some("Ошибка подготовки текста.".into()) }
-                }
-            },
+            Ok(raw) => Some(raw),
             Err(_) => {
                 speech_ok = false;
                 warnings.push("Распознавание речи недоступно или завершилось ошибкой.".into());
-                PreparedText { txt: "Распознавание речи не выполнено. Это не означает, что ролик без речи.".into(), is_russian: false, note: Some("Ошибка распознавания речи.".into()) }
+                None
             }
         }
-    } else {
-        PreparedText {
+    } else { None };
+    let original = match &raw {
+        Some(raw) => text_analysis::original_transcript(raw),
+        None if prepared.audio.is_none() => "В видео нет звуковой дорожки.\n".into(),
+        None => "Распознавание речи не выполнено. Это не означает, что ролик без речи.".into(),
+    };
+    // Deliver ASR evidence immediately, before potentially slow translation.
+    delivery.original(&original)?;
+    let transcript = match &raw {
+        Some(raw) => match text_analysis::prepare_transcript(raw) {
+            Ok(text) => text,
+            Err(_) => {
+                speech_ok = false;
+                warnings.push("Не удалось подготовить русский транскрипт.".into());
+                PreparedText { txt: "Не удалось подготовить транскрипт. Результат недоступен.".into(), is_russian: false, note: Some("Ошибка подготовки текста.".into()) }
+            }
+        },
+        None if prepared.audio.is_none() => PreparedText {
             txt: "В видео нет звуковой дорожки.\n".into(),
             is_russian: true,
             note: None,
+        },
+        None => PreparedText {
+            txt: original,
+            is_russian: false,
+            note: Some("Ошибка распознавания речи.".into()),
         }
     };
     if !transcript.is_russian {
@@ -146,7 +169,7 @@ fn run_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
     if let Some(ref note) = transcript.note {
         warnings.push(note.clone());
     }
-    // This is the first result and it is delivered before visual/text analysis starts.
+    // The Russian transcript is the second result, before visual analysis starts.
     delivery.transcript(&transcript.txt)?;
 
     // Delay the frame pass until the full transcript has already been delivered.
@@ -224,6 +247,7 @@ fn run_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
         "source_link": source_link,
         "duration_seconds": prepared.duration_s,
         "audio_present": prepared.audio.is_some(),
+        "detected_source_language": raw.as_ref().map(|t| t.language.clone()),
         "russian_transcript_available": speech_ok,
         "status": if warnings.is_empty() { "completed" } else { "partial" },
         "warnings": warnings,

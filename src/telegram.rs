@@ -16,8 +16,8 @@ const CAPTION_LIMIT: usize = 1000;
 const RESPONSE_BYTES: u64 = 1 << 20;
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PHOTO_BYTES: u64 = 9_000_000;
-const HELP: &str = "Пришли одну ссылку на доступный TikTok длительностью до 30 минут. Сначала придёт русский транскрипт в TXT, затем выжимка и разбор с кадрами.";
-const ACK: &str = "Ссылка принята. Готовлю транскрипт, затем разберу кадры.";
+const HELP: &str = "Пришли одну ссылку на доступный TikTok длительностью до 30 минут. Сначала придёт оригинальный транскрипт в TXT, потом русский перевод в TXT, затем выжимка и разбор с кадрами.";
+const ACK: &str = "Ссылка принята. Готовлю оригинальный транскрипт, затем перевод и разбор кадров.";
 const JOB_ERROR: &str = "Не удалось получить или обработать этот TikTok. Проверь доступность ссылки и длительность до 30 минут. Если ролик подходит, проверь локальные инструменты через doctor.";
 const PARTIAL_ERROR: &str = "Транскрипт уже отправлен. Остальной разбор не удалось завершить.";
 
@@ -210,13 +210,23 @@ fn chunks(mut s: &str, max: usize) -> Vec<&str> {
 pub struct TelegramSink<'a> {
     api: &'a Api,
     chat: i64,
+    original_sent: bool,
     transcript_sent: bool,
 }
 impl TelegramSink<'_> {
+    pub fn send_original(&mut self, text: &str) -> Result<()> {
+        ensure!(!self.original_sent, "Original transcript was already sent");
+        let text = if text.trim().is_empty() { "Речь не обнаружена." } else { text };
+        self.api.file(self.chat, text, "transcript_original.txt", "Оригинальный транскрипт")?;
+        self.original_sent = true;
+        Ok(())
+    }
+
     pub fn send_transcript(&mut self, text: &str) -> Result<()> {
+        ensure!(self.original_sent, "Deliver the original transcript first");
         ensure!(!self.transcript_sent, "Transcript was already sent");
         let text = if text.trim().is_empty() { "Речь не обнаружена." } else { text };
-        self.api.file(self.chat, text, "transcript_ru.txt", "Полный транскрипт")?;
+        self.api.file(self.chat, text, "transcript_ru.txt", "Русская версия транскрипта")?;
         self.transcript_sent = true;
         Ok(())
     }
@@ -270,13 +280,13 @@ where F: FnMut(&str, &mut TelegramSink<'_>) -> Result<()> {
         return api.message(user, "Нужна одна HTTPS-ссылка на ролик TikTok. Другие платформы, произвольные адреса и файлы в этом режиме не принимаются.");
     }
     api.message(user, ACK)?;
-    let mut sink = TelegramSink { api, chat: user, transcript_sent: false };
+    let mut sink = TelegramSink { api, chat: user, original_sent: false, transcript_sent: false };
     match handler(text, &mut sink) {
         Ok(()) if sink.transcript_sent => Ok(()),
         _ => {
             // The handler may wrap tool errors with URLs, file paths or keys.
             // Do not leak its diagnostic strings into Telegram or stderr.
-            api.message(user, if sink.transcript_sent { PARTIAL_ERROR } else { JOB_ERROR })
+            api.message(user, if sink.original_sent { PARTIAL_ERROR } else { JOB_ERROR })
         }
     }
 }
@@ -385,22 +395,28 @@ mod tests {
     #[test]
     fn private_job_posts_ack_then_txt_then_analysis() {
         let ok = ("200 OK", r#"{"ok":true,"result":{}}"#);
-        let (api, calls, server) = mock_api(vec![ok, ok, ok]);
+        let (api, calls, server) = mock_api(vec![ok, ok, ok, ok]);
         let m = msg(42, 42, "private", "https://www.tiktok.com/@demo/video/1234567890123456789");
         handle(&api, 42, &m, &mut |_, sink: &mut TelegramSink<'_>| {
+            assert!(sink.send_text("premature").is_err());
+            assert!(sink.send_transcript("premature").is_err());
+            sink.send_original("00:00 Hello")?;
             assert!(sink.send_text("premature").is_err());
             sink.send_transcript("00:00 Привет")?;
             sink.send_text("Главная мысль.")
         }).unwrap();
         server.join().unwrap();
         let bodies: Vec<_> = calls.iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies.len(), 4);
         assert!(bodies[0].starts_with("POST /bot0:fixture/sendMessage "));
         assert!(bodies[1].starts_with("POST /bot0:fixture/sendDocument "));
-        assert!(bodies[1].contains("transcript_ru.txt") && bodies[1].contains("00:00 Привет"));
-        assert!(bodies[2].starts_with("POST /bot0:fixture/sendMessage "));
-        assert!(bodies[2].contains("Главная мысль."));
+        assert!(bodies[1].contains("transcript_original.txt") && bodies[1].contains("00:00 Hello"));
+        assert!(bodies[2].starts_with("POST /bot0:fixture/sendDocument "));
+        assert!(bodies[2].contains("transcript_ru.txt") && bodies[2].contains("00:00 Привет"));
+        assert!(bodies[3].starts_with("POST /bot0:fixture/sendMessage "));
+        assert!(bodies[3].contains("Главная мысль."));
     }
+
 
     #[test]
     fn poll_limits_to_messages_and_invalid_token_is_redacted() {
@@ -436,7 +452,7 @@ mod tests {
         let mut frame = tempfile::NamedTempFile::new().unwrap();
         // Tiny synthetic fixture; test the wire envelope, not an image decoder.
         frame.write_all(b"\x89PNG\r\n\x1a\nexample").unwrap();
-        let mut sink = TelegramSink { api: &api, chat: 42, transcript_sent: true };
+        let mut sink = TelegramSink { api: &api, chat: 42, original_sent: true, transcript_sent: true };
         sink.send_photo(frame.path(), &"a".repeat(1400)).unwrap();
         server.join().unwrap();
         let packet = calls.recv().unwrap();
@@ -453,7 +469,7 @@ mod tests {
         let (api, calls, server) = mock_api(vec![ok, ok, ok]);
         let m = msg(42, 42, "private", "https://www.tiktok.com/@demo/video/1234567890123456789");
         handle(&api, 42, &m, &mut |_, sink: &mut TelegramSink<'_>| {
-            sink.send_transcript("")?;
+            sink.send_original("")?;
             bail!("sensitive_path_and_credential")
         }).unwrap();
         server.join().unwrap();
