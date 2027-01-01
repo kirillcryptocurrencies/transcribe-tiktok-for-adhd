@@ -27,3 +27,7 @@
 - Rust compilation and both unit tests passed.
 - CLI help works. Environment check reports FFmpeg and yt-dlp are not available on PATH.
 - rustfmt is not installed; formatting checks were not run.
+
+## MVP requirements confirmed
+
+TikTok only at first; automatic Russian transcript first, then summary, visual breakdown and key frames. Visual analysis must also work without speech. Private test first, public access later. See [requirements.md](requirements.md). The implementation is still pending.

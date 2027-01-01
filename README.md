@@ -6,13 +6,14 @@ Turn short-form video into something you can read at your own pace.
 
 ## Goal
 
-Send a TikTok link (or a video file) to a Telegram bot and receive:
+Send a TikTok link to a Telegram bot and receive all of the following automatically, in Russian:
 
-- A short, text-first summary.
-- The full transcript with timestamps.
-- A scene-by-scene explanation, including important on-screen text and key frames.
+- The complete timestamped transcript first, translated when necessary.
+- A short, text-first summary when analysis completes.
+- A detailed scene-by-scene explanation, including on-screen text, memes, charts, visible actions and representative key frames, even if nobody speaks.
 - Clear indications of uncertain or missing information.
-- Eventually, follow-up questions about the video.
+
+The initial release is a private single-user test, followed by wider access after validation. See [requirements.md](requirements.md) for the confirmed MVP requirements and acceptance checks.
 
 The project is designed for people who prefer reading to watching videos. It is not a medical tool or a treatment for ADHD.
 
@@ -20,7 +21,7 @@ The project is designed for people who prefer reading to watching videos. It is 
 
 Rust will orchestrate the workflow. FFmpeg will handle audio extraction and frame sampling. TinyASR is a candidate for speech recognition; its accuracy and speed need benchmarking before it is selected. Whisper is an alternative. A separate vision/text analysis stage will combine transcript and visual evidence. Telegram integration and hosting come after the local pipeline works.
 
-The first version will support ordinary video files and authorized links. The project will respect platform access restrictions and avoid publishing anyone's downloaded videos, transcripts, or personal data.
+The first version targets authorized TikTok links; local video files are used for development and testing. The project will respect platform access restrictions and avoid publishing anyone's downloaded videos, transcripts, or personal data.
 
 ## Start here
 
