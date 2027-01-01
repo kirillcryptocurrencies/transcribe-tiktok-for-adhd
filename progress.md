@@ -77,3 +77,8 @@ Remaining: real authorized TikTok URL smoke test; compare real noisy multilingua
 - A public short TikTok URL resolved and completed through the normal video path (41.4-second Russian-speaking video). Original ASR text was available 10.5 seconds after job output creation; Russian version required no translation.
 - Complete run took 176.6 seconds including startup. OCR text was present for 34 sampled frames, 7/8 selected images received a model description, and 12 representative frames were delivered. The single model failure did not stop the rest of the report.
 - Visual inference is the current latency bottleneck. Next optimization: detect near-duplicate frames and prioritize scene/text changes; keep transcript delivery early. Private source link and outputs not committed.
+
+## Additional English speech regression
+
+- A real 83.3-second English-speaking video passed the current pipeline: original TXT 11.5 seconds after job output creation, Russian TXT about 2.1 seconds later, complete output 156 seconds wall time. OCR text detected on 30 frames; model descriptions returned for 8/8 selected images.
+- Domain-specific acronyms and brand names still require better ASR/translation handling. Keep original transcript available, and do not treat an advertisement's assertions as verified facts. Private source and outputs excluded.
