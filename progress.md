@@ -90,3 +90,10 @@ Remaining: real authorized TikTok URL smoke test; compare real noisy multilingua
 - 40 ordinary Rust tests passed (3 previously defined network/dependency-dependent smoke tests ignored in this run). Telegram mock verifies 11 cases including original-only delivery, menu/callback dispatch, authorization and expiry without a token. Five CLI modes passed output-isolation tests; original input SHA preserved.
 - Real default-only regression: previously supplied 41-second Russian video produced exactly one original TXT in 10.69 seconds; previously supplied 7-image photo carousel produced exactly one original OCR TXT in 5.44 seconds. No translation/summary/frame outputs; remaining job temporary directories = 0.
 - Full opt-in regression on RU/EN/silent synthetic clips passed with OCR and timestamps. Local visual launcher explicitly requests --frames (or -Full). Live Telegram end-to-end remains pending the token and owner ID.
+
+## Versioning
+
+- v0.1.0: initial repository and environment-check CLI.
+- v0.2.0: first local processing MVP.
+- v0.3.0: transcript-first, optional downstream analysis, photo posts and local vision integration.
+- Going forward, use semantic version numbers (patch for fixes, minor for features during the 0.x MVP phase), annotate a Git tag for each public release, and maintain CHANGELOG.md alongside progress.md.

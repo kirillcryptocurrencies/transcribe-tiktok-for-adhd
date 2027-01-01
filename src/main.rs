@@ -502,6 +502,7 @@ fn main_result() -> Result<()> {
     match args.as_slice() {
         [] => { help(); Ok(()) }
         [cmd] if cmd == "--help" || cmd == "-h" => { help(); Ok(()) }
+        [cmd] if cmd == "--version" || cmd == "-V" => { println!("transcribe-tiktok-for-adhd {}", env!("CARGO_PKG_VERSION")); Ok(()) }
         [cmd] if cmd == "doctor" => {
             let ffmpeg = check_tool("ffmpeg", "-version");
             let ffprobe = check_tool("ffprobe", "-version");

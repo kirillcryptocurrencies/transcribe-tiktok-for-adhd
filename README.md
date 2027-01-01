@@ -1,80 +1,92 @@
 # Transcribe TikTok for ADHD
 
-Turn short-form video into something you can read at your own pace.
+Превращаем короткие видео в текст, который можно читать в своём темпе.
 
-**Status: local-first MVP under development.** The Rust CLI processes local video files, with offline speech recognition, English-to-Russian translation, and local OCR. Real public TikTok video and direct photo-carousel ingestion have passed local smoke tests; a private Telegram long-polling interface is implemented but has not yet been tested with a real bot token. Semantic image understanding also runs with an optional, verified local Qwen CPU model; without a connected vision model, the report explicitly limits itself to OCR and sampled images.
+**Статус: локальный MVP в разработке.** Конвейер на Rust обрабатывает видео с локальным распознаванием речи, переводом с английского на русский и OCR (распознаванием текста на изображениях). Загрузка реальных видео TikTok и фотокаруселей уже проверена. Интерфейс приватного Telegram-бота реализован, но пока протестирован без настоящего токена. Для смыслового анализа изображений доступна отдельная локальная модель Qwen на CPU; без неё отчёт ограничивается OCR и выбранными кадрами.
 
-## What the bot is designed to deliver
+## Что умеет бот
 
-Send a TikTok video link (up to 30 minutes) or a direct photo-carousel link. The default result is only the complete original-language timestamped TXT transcript (or original OCR by slide for photo posts). Then choose an optional action:
+Отправь ссылку на видео TikTok длительностью до 30 минут или прямую ссылку на фотокарусель. По умолчанию бот возвращает **только полный TXT-транскрипт на языке оригинала с таймкодами** (для фотокаруселей — распознанный текст с номерами слайдов).
 
-- Russian translation.
-- Short text summary.
-- Visual/scene breakdown and representative key frames.
-- Full analysis (all optional outputs).
+Остальное можно запросить отдельно:
 
-The bot does not automatically translate or run the slow vision model. The selected output is generated on demand; the source video is not stored for later use. Photo posts use slide numbers and never fetch the accompanying soundtrack. Silent videos get a no-audio notice and the visual option is available.
+- **Перевод на русский**.
+- **Краткая выжимка**.
+- **Разбор сцен и ключевые кадры**.
+- **Полный разбор** — все дополнительные результаты.
 
-The project is designed for people who prefer reading to watching videos. It is not a medical tool or treatment for ADHD. The first release is a private single-user test; public access comes after security, quality and resource limits are verified. See [requirements.md](requirements.md).
+Бот не запускает перевод и медленную визуальную модель автоматически. Исходное видео не хранится для будущих запросов. Для фотокаруселей скачиваются только изображения, без сопутствующей аудиодорожки. Если в видео нет звука, бот сообщает об этом и предлагает визуальный разбор.
 
-## Quick start (Windows)
+Проект предназначен для людей, которым удобнее читать, чем смотреть видео. Он не является медицинским инструментом или способом лечения СДВГ. На первом этапе предусмотрен приватный тест для одного пользователя; публичный доступ появится после проверок безопасности, качества и ограничений ресурсов. Подробнее: [требования к MVP](requirements.md).
 
-Prerequisites: Rust (2024 edition/MSVC on Windows), Python 3.12+ with compatible wheels, network access for one-time setup.
+## Быстрый старт (Windows)
+
+Понадобятся Rust (редакция 2024, MSVC на Windows), Python 3.12+ с совместимыми пакетами и подключение к интернету для первоначальной установки.
 
 ```powershell
-# Portable local media tools; verifies published release checksums.
+# Локальные инструменты обработки медиа с проверкой опубликованных контрольных сумм.
 powershell -NoProfile -File tools/media_setup_windows.ps1
 
-# Local CPU speech and English-to-Russian translation models.
+# Локальное распознавание речи на CPU.
 python scripts/asr_setup.py
+
+# Дополнительно: локальный перевод с английского на русский.
 python -I scripts/text_setup.py
 
 cargo test --locked
 cargo run --locked -- doctor
 cargo run --locked -- analyze "C:\path\to\video.mp4" --output "data\example-result"
-# Explicit optional actions (choose a new output directory each time):
-# --translate, --summary, --frames, or --full
+# Дополнительные режимы (каждый раз выбирай новую папку результата):
+# --translate, --summary, --frames или --full
 ```
 
-Create the output's parent directory first; the output directory itself must be new. A local input is never deleted. By default the analyzer generates transcript_original.txt immediately after ASR (or OCR for a photo post). Optional CLI flags add the Russian version transcript.txt, summary.txt, scenes.txt, report.json and sampled key frames in frames/ as requested. The complete previous workflow is available with --full. The per-job workspace is removed after processing, including on ordinary error paths. Outputs are local and ignored by Git.
+Сначала создай родительскую папку для результата. Самой папки результата ещё не должно существовать. Локальный исходный файл не удаляется.
 
-The verified Windows setup uses locally installed FFmpeg, ffprobe and yt-dlp from pinned releases. Override their executable paths with FFMPEG_BIN, FFPROBE_BIN and YTDLP_BIN. Other operating systems can supply equivalent binaries on PATH, but are not yet fully tested.
+По умолчанию анализатор создаёт `transcript_original.txt` сразу после распознавания речи (или OCR для фотокарусели). Дополнительные флаги включают русский перевод `transcript.txt`, выжимку `summary.txt`, визуальный разбор `scenes.txt`, выбранные кадры в папке `frames/` и отчёт `report.json` в полном режиме. Флаг `--full` запускает полный анализ.
 
-### Optional local visual model (Windows, no API key)
+Временные файлы задания удаляются после обработки, в том числе при обычных ошибках. Результаты остаются локальными и исключены из Git.
 
-Run the one-time setup, then launch the local model together with the analyzer:
+Проверенная сборка для Windows использует локально установленные FFmpeg, ffprobe и yt-dlp определённых версий. При необходимости пути к ним задаются переменными `FFMPEG_BIN`, `FFPROBE_BIN` и `YTDLP_BIN`. На других ОС можно использовать соответствующие исполняемые файлы из PATH, однако эти платформы пока не прошли полную проверку.
+
+### Опциональная локальная визуальная модель (Windows, без API-ключа)
+
+После однократной установки можно запустить визуальную модель вместе с анализатором:
 
 ```powershell
 .\scripts\vision_setup_windows.ps1
 .\scripts\vision_local_windows.ps1 -Mode analyze -InputFile 'C:\clips\my-clip.mp4' -OutputDir '.\data\visual-result'
 ```
 
-The launcher starts Qwen3.5-0.8B via a private loopback-only llama.cpp server and stops it when the session ends. The model and runtime total about 707 MB to download. Text-heavy carousels can use the considerably faster OCR-only path without launching a vision model. On the test CPU, the integrated 12-second silent clip (8 model observations plus OCR) completed in 88 seconds including startup/build; standalone frames varied in speed. Actual OCR and approximate Russian visual descriptions are available without an external provider; fine details and numbers still require verification. See [local vision setup and limitations](scripts/vision_local.md).
+Скрипт запускает Qwen3.5-0.8B через локальный сервер llama.cpp, доступный только с этого компьютера, и останавливает его после завершения сеанса. В режиме analyze он запрашивает визуальный разбор; для всех результатов укажи `-Full`. Модель и среда исполнения требуют загрузки примерно 707 МБ.
 
-### Local models and optional providers
+Для каруселей с большим количеством текста предпочтительнее быстрый OCR без визуальной модели. На тестовом CPU полный разбор 12-секундного видео без звука (8 модельных описаний и OCR) занял 88 секунд с учётом запуска и сборки. Скорость отдельных кадров варьируется. OCR и приблизительные визуальные описания на русском доступны без внешнего API, но мелкие детали и цифры всё ещё нужно проверять. См. [настройку и ограничения визуальной модели](scripts/vision_local.md).
 
-- TinyASR is the default CPU speech recognizer. The initial local model pack recognizes English, Russian and Ukrainian (single detected language); it is not universal. Set TTA_ASR_BACKEND=whisper-cpp, TTA_WHISPER_BIN and TTA_WHISPER_MODEL to opt into a local Whisper model. That adapter's parser is tested, but the live Whisper backend has not been validated yet.
-- English speech is translated using the optional local OPUS-MT/CTranslate2 backend. Russian speech needs no translation. Other languages need a compatible configured translation provider or a broader local model. Unavailable translation is labelled instead of being fabricated.
-- Windows OCR automatically chooses between installed English/Russian recognition engines; set TTA_OCR_LANG=en or ru to override. It uses the built-in Windows OCR API. On Linux/macOS, the code can use Tesseract via PATH; that path is untested. OCR and extractive summaries are bounded fallbacks, not complete semantic video understanding.
-- Optional text provider: TEXT_API_BASE (OpenAI-compatible base URL), TEXT_MODEL, and TEXT_API_KEY if needed. Optional vision provider: TTA_VISION_ENDPOINT (full chat-completions URL), TTA_VISION_MODEL and TTA_VISION_API_KEY if needed. Set these **only** when you authorize sending transcript/selected frame data to that service. Providers are off by default. Local loopback endpoints are supported. API requests are not enabled by merely installing the repository.
+### Локальные модели и опциональные провайдеры
 
-No API keys are needed for the verified local RU/EN speech path, Windows OCR and optional local vision inference. A small local generative model was tried for text summarization but failed a factuality test, so the default remains a clearly labelled extractive summary until a more reliable text provider is configured. The report lists limitations rather than inventing answers.
+- **TinyASR** — модель распознавания речи по умолчанию, работает на CPU. Начальный языковой пакет поддерживает английский, русский и украинский, с определением одного языка записи. Для локального Whisper можно выбрать `TTA_ASR_BACKEND=whisper-cpp` и указать `TTA_WHISPER_BIN` и `TTA_WHISPER_MODEL`. Парсер этого адаптера проверен, но работа самой модели Whisper ещё не протестирована.
+- **OPUS-MT/CTranslate2** — опциональный локальный перевод английской речи на русский. Русская речь не требует перевода. Для других языков понадобится совместимый провайдер перевода или более универсальная локальная модель. При недоступном переводе это явно указывается.
+- **Windows OCR** автоматически выбирает между установленными английским и русским движками распознавания. Для ручного выбора используй `TTA_OCR_LANG=en` или `TTA_OCR_LANG=ru`. На Linux/macOS предусмотрен Tesseract из PATH, но этот вариант ещё не протестирован. OCR и извлечение ключевых фрагментов не заменяют полноценный смысловой анализ видео.
+- **Опциональный текстовый провайдер:** `TEXT_API_BASE` (базовый OpenAI-совместимый URL), `TEXT_MODEL` и `TEXT_API_KEY`, если требуется. **Опциональный визуальный провайдер:** `TTA_VISION_ENDPOINT` (полный URL chat completions), `TTA_VISION_MODEL` и `TTA_VISION_API_KEY`, если требуется. Указывай их **только если разрешаешь отправлять текст транскрипта или выбранные кадры этому сервису**. По умолчанию провайдеры отключены. Поддерживаются локальные адреса loopback; установка репозитория не включает внешние API автоматически.
 
-### Telegram (not live-tested)
+Проверенная локальная обработка английской и русской речи, Windows OCR и опциональный визуальный анализ не требуют API-ключей. Небольшую локальную генеративную модель проверили для выжимок, но она допустила фактическую ошибку. Поэтому без более надёжного текстового провайдера используется явно помеченная **выжимка из ключевых фрагментов**, а не полноценный пересказ. В отчёте указываются ограничения вместо выдуманных ответов.
 
-After obtaining a bot token from Telegram's official BotFather, set TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USER_ID in the local process environment (one positive user ID; never commit them). Then run:
+### Telegram (пока без проверки настоящим токеном)
+
+После получения токена через официальный Telegram-бот BotFather задай `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ALLOWED_USER_ID` в локальном окружении процесса (один положительный ID пользователя). Никогда не загружай их в Git.
 
 ```powershell
 cargo run --locked -- bot
 ```
 
-Only the allowlisted user's private chat is accepted. There is no public registration or webhook. The bot uses long polling, sends the original TXT followed by an inline keyboard, and runs the chosen optional stage when pressed. No source media is retained for later buttons. The private bot keeps up to 20 text-only job records in memory for 60 minutes; translation and summary reuse the original evidence, while a requested visual analysis fetches the source again. A bot restart or expired button requires sending the link again. A real-token end-to-end test is still required.
+Принимаются только сообщения разрешённого пользователя в его личном чате с ботом. Публичной регистрации и вебхуков нет. Бот использует long polling, отправляет оригинальный TXT и меню с кнопками; выбранный дополнительный анализ выполняется только после нажатия.
 
-### Current limits and privacy
+Для работы кнопок в памяти хранится не более 20 текстовых записей в течение 60 минут. Перевод и выжимка используют сохранённые результаты распознавания, а запрошенный визуальный разбор повторно получает исходный материал. Само медиа для будущих кнопок не хранится. После перезапуска бота или истечения срока кнопки нужно отправить ссылку снова. Сквозная проверка с настоящим Telegram-токеном ещё предстоит.
 
-- TikTok video links and direct /photo carousel links only for the bot (ordinary local video files are development inputs); no playlist, profile, login or access-control workaround. Photo mode reads public image metadata and requests only images, not audio.
-- Target maximum duration: 30 minutes inclusive; current input-size cap is 512 MiB. Longer clips are rejected instead of partially presented as complete.
-- Representative frames are sampled across the video. This is not exhaustive frame-by-frame reasoning; timestamps and original images are preserved for review.
-- No secrets, original downloads, model weights, private input media or generated results in Git. Downloads and temporary processing files are removed; local test inputs are preserved. Third-party providers receive data only if explicitly configured.
+### Ограничения и приватность
 
-See [progress.md](progress.md) for verified milestones and remaining work. License selection is pending.
+- Для бота поддерживаются только ссылки на видео TikTok и прямые ссылки на фотокарусели `/photo`. Обычные локальные видео используются для разработки. Плейлисты, профили, вход в аккаунт и обход ограничений доступа не поддерживаются. Для фотопостов читаются публичные метаданные и запрашиваются только изображения, без аудио.
+- Максимальная длительность — 30 минут включительно, текущий предел размера входного файла — 512 МиБ. Слишком длинные видео отклоняются, а не подменяются неполным результатом.
+- Выбранные кадры распределяются по длительности видео. Это не исчерпывающий анализ каждого кадра; таймкоды и изображения сохраняются для проверки.
+- Секреты, загруженные исходники, веса моделей, приватное медиа и результаты не попадают в Git. Временно загруженные файлы удаляются, локальные пользовательские исходники сохраняются. Сторонние провайдеры получают данные только при явной настройке.
+
+**Текущая версия: v0.3.0.** История версий: [CHANGELOG.md](CHANGELOG.md). Ход разработки и результаты испытаний: [progress.md](progress.md). Чтобы узнать версию CLI, выполни `cargo run -- --version`. Лицензия пока не выбрана.
