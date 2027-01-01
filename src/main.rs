@@ -122,7 +122,7 @@ impl Options {
     fn full() -> Self {
         Self { translate: true, summary: true, visual: true, report: true }
     }
-    fn needs_russian(self) -> bool { self.translate || self.summary }
+    fn needs_speech(self) -> bool { self.translate || self.summary }
     fn for_action(action: telegram::Action) -> (Self, bool) {
         use telegram::Action::*;
         match action {
@@ -236,9 +236,14 @@ fn output_frames(frames: &[(f64, PathBuf)], slides: bool, out: &mut dyn Delivery
 
 fn output_summary(out: &mut dyn Delivery, text: &PreparedText, evidence: &serde_json::Value,
                   warnings: &mut Vec<String>) -> Result<()> {
-    let summary = text_analysis::summarize(text, evidence).unwrap_or_else(|_| {
-        warnings.push("Сервис выжимки недоступен.".into());
-        "Автоматическая выжимка недоступна.".into()
+    let summary = text_analysis::summarize(text, evidence).unwrap_or_else(|error| {
+        let notice = if error.chain().any(|e| e.to_string() == text_analysis::SUMMARY_NOT_CONFIGURED) {
+            text_analysis::SUMMARY_NOT_CONFIGURED
+        } else {
+            "Генеративная модель недоступна или вернула неполный результат."
+        };
+        warnings.push(notice.into());
+        format!("Выжимка не создана. {notice} Оригинальный текст сохранён.")
     });
     out.summary(&summary)
 }
@@ -258,7 +263,7 @@ fn prepare_video(input: &str, workspace: &Path) -> Result<media::PreparedAudio> 
 fn run_video(input: &str, opts: Options, send_original: bool, cached: Option<Original>,
              out: &mut dyn Delivery) -> Result<Option<Original>> {
     let known = match cached { Some(Original::Speech(s)) => Some(s), _ => None };
-    let need_speech = send_original || opts.needs_russian();
+    let need_speech = send_original || opts.needs_speech();
     let work = tempfile::Builder::new().prefix("tta-job-").tempdir()?;
     // A cached translation/summary never touches the downloader, FFmpeg or ASR.
     let video = if opts.visual || known.is_none() {
@@ -279,7 +284,7 @@ fn run_video(input: &str, opts: Options, send_original: bool, cached: Option<Ori
     if need_speech && speech.audio_present && speech.raw.is_none() {
         warnings.push("Распознавание речи недоступно или завершилось ошибкой.".into());
     }
-    let text = if opts.needs_russian() {
+    let text = if opts.translate {
         let t = speech.russian();
         if let Some(ref note) = t.note { warnings.push(note.clone()); }
         if opts.translate { out.transcript(&t.txt)?; }
@@ -296,7 +301,11 @@ fn run_video(input: &str, opts: Options, send_original: bool, cached: Option<Ori
         (frames, report)
     } else { (vec![], vision::VisionReport::default()) };
     let evidence = serde_json::to_value(&report)?;
-    if opts.summary { output_summary(out, text.as_ref().context("missing summary input")?, &evidence, &mut warnings)?; }
+    if opts.summary {
+        // Summarize the original speech directly, not the machine translation.
+        let source = PreparedText { txt: speech.original(), is_russian: false, note: None };
+        output_summary(out, &source, &evidence, &mut warnings)?;
+    }
     let delivered = if opts.visual {
         let mut scenes = format!("Длительность: {}\nИсследовано кадров: {}\n\n", timecode(speech.duration_s), report.frames.len());
         for f in &report.frames {
@@ -370,7 +379,7 @@ fn run_slides(input: &str, opts: Options, send_original: bool, cached: Option<Or
     let mut evidence = serde_json::to_value(&ocr)?;
     if send_original { out.original(&slide_document(&evidence, count, false))?; }
     let mut warnings = ocr.warnings.clone();
-    if opts.needs_russian() && text_analysis::translate_english_ocr(&mut evidence).is_err() {
+    if opts.translate && text_analysis::translate_english_ocr(&mut evidence).is_err() {
         warnings.push("Локальный перевод английских надписей не выполнен; сохранён оригинал OCR.".into());
     }
     if opts.translate { out.transcript(&slide_document(&evidence, count, true))?; }
@@ -402,7 +411,15 @@ fn run_slides(input: &str, opts: Options, send_original: bool, cached: Option<Or
     }
     evidence["warnings"] = json!(warnings);
     if opts.summary {
-        output_summary(out, &PreparedText { txt: String::new(), is_russian: true, note: None }, &evidence, &mut warnings)?;
+        // For full analysis, the separate translated OCR document still exists.
+        // The summary consumes original slide text + optional visual observations.
+        let mut original_evidence = evidence.clone();
+        if let Some(rows) = original_evidence["frames"].as_array_mut() {
+            for row in rows {
+                if let Some(obj) = row.as_object_mut() { obj.remove("ocr_translation_ru"); }
+            }
+        }
+        output_summary(out, &PreparedText { txt: String::new(), is_russian: false, note: None }, &original_evidence, &mut warnings)?;
     }
     let delivered = if opts.visual {
         let mut scenes = format!("Фотокарусель TikTok. Слайдов: {count}.\n\n");

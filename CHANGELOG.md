@@ -2,6 +2,15 @@
 
 All notable released changes are recorded here. Versions follow semantic versioning during the 0.x development phase. Patch releases are fixes; minor releases introduce features or behavior changes. Git tags mark the exact source snapshots. See progress.md for detailed test evidence.
 
+## v0.4.0 - 2027-01-01 - Local generative summary preview
+
+- Replaced extractive quotation selection with a generative Russian summary: main thesis, key points and conclusion. Original speech/OCR is used directly, with ordered chunks for long sources, structured response validation, and explicit notices if the model fails.
+- Added an optional, pinned Qwen3.5-4B quantized text model and a private loopback-only llama.cpp service. Original-only mode does not load the model. Added a safe Windows bot launcher with masked token entry and an optional existing local HTTP system proxy.
+- Added synthetic regression fixtures, independent summary evaluation, revised Russian setup documentation and an optional pinned Vulkan backend.
+- Live private Telegram test confirmed original TXT delivery and menu interaction on v0.3.0. The updated summary path needs a new bot session with its local provider configured.
+
+Validation: 45 ordinary Rust tests passed in the final v0.4.0 check (4 real-service/media integration tests ignored in that run). A real 11:48 speech clip produced the original transcript in 59 seconds; the CPU generative summary took about 5:34 after transcription. Vulkan reduced the same long summary to 37.1 seconds on RX 6600 (about 9x faster); the short real example ran in 5.5 seconds versus 54.5 on CPU. The compact model can produce vague or awkward summaries, repeat itself or miss specific supporting details. This remains a development preview, not a fully certified public deployment.
+
 ## v0.3.0 — 2027-01-01 — Transcript-first MVP preview
 
 - Original-language TXT (original numbered OCR for photo posts) is now the sole default result.
