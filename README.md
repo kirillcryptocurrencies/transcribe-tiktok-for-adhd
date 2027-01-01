@@ -2,7 +2,7 @@
 
 Turn short-form video into something you can read at your own pace.
 
-**Status: local-first MVP under development.** The Rust CLI processes local video files, with offline speech recognition, English-to-Russian translation, and local OCR. TikTok ingestion and a private Telegram long-polling interface are implemented; live TikTok downloads and a real Telegram bot have not yet been validated. Semantic image understanding requires a configured compatible vision endpoint; without one, the report explicitly limits itself to OCR and sampled images.
+**Status: local-first MVP under development.** The Rust CLI processes local video files, with offline speech recognition, English-to-Russian translation, and local OCR. TikTok ingestion and a private Telegram long-polling interface are implemented; live TikTok downloads and a real Telegram bot have not yet been validated. Semantic image understanding also runs with an optional, verified local Qwen CPU model; without a connected vision model, the report explicitly limits itself to OCR and sampled images.
 
 ## What the bot is designed to deliver
 
@@ -35,6 +35,17 @@ Create the output's parent directory first; the output directory itself must be 
 
 The verified Windows setup uses locally installed FFmpeg, ffprobe and yt-dlp from pinned releases. Override their executable paths with FFMPEG_BIN, FFPROBE_BIN and YTDLP_BIN. Other operating systems can supply equivalent binaries on PATH, but are not yet fully tested.
 
+### Optional local visual model (Windows, no API key)
+
+Run the one-time setup, then launch the local model together with the analyzer:
+
+```powershell
+.\scripts\vision_setup_windows.ps1
+.\scripts\vision_local_windows.ps1 -Mode analyze -InputFile 'C:\clips\my-clip.mp4' -OutputDir '.\data\visual-result'
+```
+
+The launcher starts Qwen3.5-0.8B via a private loopback-only llama.cpp server and stops it when the session ends. The model and runtime total about 707 MB to download. On the test CPU, the integrated 12-second silent clip (8 model observations plus OCR) completed in 88 seconds including startup/build; standalone frames varied in speed. Actual OCR and approximate Russian visual descriptions are available without an external provider; fine details and numbers still require verification. See [local vision setup and limitations](scripts/vision_local.md).
+
 ### Local models and optional providers
 
 - TinyASR is the default CPU speech recognizer. The initial local model pack recognizes English, Russian and Ukrainian (single detected language); it is not universal. Set TTA_ASR_BACKEND=whisper-cpp, TTA_WHISPER_BIN and TTA_WHISPER_MODEL to opt into a local Whisper model. That adapter's parser is tested, but the live Whisper backend has not been validated yet.
@@ -42,7 +53,7 @@ The verified Windows setup uses locally installed FFmpeg, ffprobe and yt-dlp fro
 - Windows OCR uses the built-in Windows OCR API. On Linux/macOS, the code can use Tesseract via PATH; that path is untested. OCR and extractive summaries are bounded fallbacks, not complete semantic video understanding.
 - Optional text provider: TEXT_API_BASE (OpenAI-compatible base URL), TEXT_MODEL, and TEXT_API_KEY if needed. Optional vision provider: TTA_VISION_ENDPOINT (full chat-completions URL), TTA_VISION_MODEL and TTA_VISION_API_KEY if needed. Set these **only** when you authorize sending transcript/selected frame data to that service. Providers are off by default. Local loopback endpoints are supported. API requests are not enabled by merely installing the repository.
 
-No API keys are needed for the verified local RU/EN speech path and Windows OCR. The report lists limitations rather than inventing answers.
+No API keys are needed for the verified local RU/EN speech path, Windows OCR and optional local vision inference. A small local generative model was tried for text summarization but failed a factuality test, so the default remains a clearly labelled extractive summary until a more reliable text provider is configured. The report lists limitations rather than inventing answers.
 
 ### Telegram (not live-tested)
 

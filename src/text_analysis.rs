@@ -45,9 +45,14 @@ impl Provider {
         let Ok(base) = std::env::var("TEXT_API_BASE") else { return Ok(None) };
         let model = std::env::var("TEXT_MODEL").context("TEXT_MODEL not configured")?;
         ensure!(!model.trim().is_empty(), "TEXT_MODEL is empty");
-        let client = Client::builder().connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(100)).redirect(Policy::none()).build()?;
-        Ok(Some(Self { client, endpoint:api_url(&base)?, model,
+        let endpoint = api_url(&base)?;
+        let host = endpoint.host_str().unwrap_or("").trim_matches(['[',']']);
+        let local = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|h|h.is_loopback());
+        let builder = Client::builder().connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(100)).redirect(Policy::none());
+        // A loopback service must stay loopback, even if the host uses a system proxy.
+        let client = if local { builder.no_proxy() } else { builder }.build()?;
+        Ok(Some(Self { client, endpoint, model,
             token:std::env::var("TEXT_API_KEY").ok().filter(|s|!s.trim().is_empty()) }))
     }
 

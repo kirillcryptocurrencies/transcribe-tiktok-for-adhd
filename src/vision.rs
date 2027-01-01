@@ -180,7 +180,10 @@ pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
             let Ok(url) = checked_endpoint(&endpoint) else {
                 report.warnings.push("Некорректный адрес сервиса зрения. Кадры не отправлены.".into()); return Ok(report)
             };
-            let client = Client::builder().timeout(Duration::from_secs(35)).redirect(Policy::none()).build()?;
+            let mut builder = Client::builder().timeout(Duration::from_secs(35)).redirect(Policy::none());
+            // Never route private loopback frames via a configured corporate/web proxy.
+            if matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) { builder = builder.no_proxy(); }
+            let client = builder.build()?;
             let key = std::env::var("TTA_VISION_API_KEY").ok().filter(|k| !k.is_empty());
             for i in indices(paths.len(), MODEL_LIMIT) {
                 match describe(&client, &url, &model, key.as_deref(), &paths[i]) {

@@ -49,3 +49,10 @@ TikTok only at first; automatic Russian transcript first, then summary, visual b
 - [x] Ordinary Rust tests: 29 passed. Two opt-in real local FFmpeg and translation tests also passed when run explicitly.
 
 Remaining: real authorized TikTok URL smoke test; compare real noisy multilingual speech; semantic visual and generative text quality; real Telegram bot end-to-end using credentials supplied later; public deployment, resource quotas and privacy/security review.
+
+## Optional local visual model
+
+- Qwen3.5-0.8B Q4 + Q8 vision projector on portable CPU llama.cpp, pinned setup downloads with checksums (~707 MB), all excluded from Git.
+- Real integrated 12-second silent video: transcript/no-audio notice produced before inference; all 12 sampled frames had OCR and 8 had real Russian model observations. The model identified the first basket's 2 apples and second basket's 5 apples with chart/bar text; fine chart details are imperfect. It is not a full motion understanding or meme explanation benchmark.
+- Explicit loopback setup/launcher, limited frame samples, no cloud API, no persistent service; text and vision loopback HTTP calls bypass system proxy. The pilot uses extractive text summaries unless a separate text provider is configured. A real Qwen text-summary test hallucinated basketball games from basket-of-apples labels, so it was deliberately not enabled for text generation. Hardened launcher smoke on a separate 0.4-second original shape clip succeeded (circle and square recognized); server exited on completion.
+- Real TikTok link and real Telegram bot remain pending, as do measurements on longer, noisy, multilingual clips and a higher-quality generative summary.
