@@ -20,3 +20,16 @@
 *.key
 credentials.json
 secrets.json
+
+# Local model weights, executables and test media
+/tools/media_bin/
+/tools/asr_bin/
+/tools/vision_bin/
+/models/
+/.venv/
+__pycache__/
+*.part
+*.safetensors
+*.gguf
+*.onnx
+/tools/text_local/
