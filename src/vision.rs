@@ -148,7 +148,7 @@ fn describe(client: &Client, url: &Url, model: &str, key: Option<&str>, path: &P
     parse_reply(&reply)
 }
 
-pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
+pub fn ocr_stage(frames: &[(f64, PathBuf)]) -> Result<(VisionReport, Vec<PathBuf>)> {
     ensure!(frames.len() <= MAX_INPUTS, "too many sampled frames");
     ensure!(frames.iter().all(|(ts, _)| ts.is_finite() && *ts >= 0.0)
          && frames.windows(2).all(|p| p[0].0 <= p[1].0), "invalid frame timeline");
@@ -164,7 +164,7 @@ pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
         report.frames.push(FrameEvidence { timestamp_s: *ts, ocr_text: None, observation_ru: None, interpretation_ru: None });
     }
     if skipped > 0 { report.warnings.push(format!("Недоступных или слишком больших кадров: {skipped}.")); }
-    if paths.is_empty() { report.warnings.push("Нет доступных кадров для анализа.".into()); return Ok(report); }
+    if paths.is_empty() { report.warnings.push("Нет доступных кадров для анализа.".into()); return Ok((report, paths)); }
     match local_ocr(&paths) {
         Ok((rows, failed)) => {
             for (record, text) in report.frames.iter_mut().zip(rows) { record.ocr_text = text; }
@@ -175,6 +175,11 @@ pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
     if frames.len() > OCR_LIMIT {
         report.warnings.push(format!("OCR выборочный: не более {OCR_LIMIT} кадров на ролик; короткие надписи могли не попасть в выборку."));
     }
+    Ok((report, paths))
+}
+
+pub fn describe_stage(mut report: VisionReport, paths: Vec<PathBuf>) -> Result<VisionReport> {
+    if paths.is_empty() { return Ok(report); }
     match (std::env::var("TTA_VISION_ENDPOINT"), std::env::var("TTA_VISION_MODEL")) {
         (Ok(endpoint), Ok(model)) if !endpoint.is_empty() && !model.trim().is_empty() => {
             let Ok(url) = checked_endpoint(&endpoint) else {
@@ -185,19 +190,38 @@ pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
             if matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) { builder = builder.no_proxy(); }
             let client = builder.build()?;
             let key = std::env::var("TTA_VISION_API_KEY").ok().filter(|k| !k.is_empty());
-            for i in indices(paths.len(), MODEL_LIMIT) {
+            let mut failed = 0usize;
+            let mut consecutive_failures = 0usize;
+            let start = Instant::now();
+            let selected = indices(paths.len(), MODEL_LIMIT);
+            let mut attempted = 0usize;
+            for i in selected.iter().copied() {
+                // A failed caption is not evidence that the next image is unavailable.
+                // Bound cumulative failures and processing time to prevent stalled jobs.
+                if consecutive_failures >= 2 || start.elapsed() > Duration::from_secs(180) { break; }
+                attempted += 1;
                 match describe(&client, &url, &model, key.as_deref(), &paths[i]) {
-                    Ok((obs, inf)) => { report.frames[i].observation_ru = obs; report.frames[i].interpretation_ru = inf; }
-                    Err(_) => {
-                        report.warnings.push("Визуальная модель недоступна или вернула неподходящий ответ. Дальнейшие запросы остановлены; результаты OCR сохранены.".into()); break
+                    Ok((obs, inf)) => {
+                        report.frames[i].observation_ru = obs;
+                        report.frames[i].interpretation_ru = inf;
+                        consecutive_failures = 0;
                     }
+                    Err(_) => { failed += 1; consecutive_failures += 1; }
                 }
+            }
+            if failed > 0 || attempted < selected.len() {
+                report.warnings.push(format!("Визуальная модель не описала {} из {} выбранных изображений; результаты OCR сохранены.", failed + selected.len() - attempted, selected.len()));
             }
             report.warnings.push(format!("Описания модели относятся только к отдельным выбранным кадрам (до {MODEL_LIMIT}), а не ко всему движению. Это автоматическое описание: детали и числа могут быть ошибочны."));
         }
         _ => report.warnings.push("Визуальная модель не подключена: доступны выбранные кадры и распознанные надписи, но не объяснение действий, мемов и графиков.".into()),
     }
     Ok(report)
+}
+
+pub fn analyze(frames: &[(f64, PathBuf)]) -> Result<VisionReport> {
+    let (report, paths) = ocr_stage(frames)?;
+    describe_stage(report, paths)
 }
 
 #[cfg(test)]

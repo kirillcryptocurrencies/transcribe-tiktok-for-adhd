@@ -180,6 +180,33 @@ fn local_en_ru(texts:&[String])->Result<Vec<String>>{
 }
 
 /// Render the ASR evidence in the detected source language, before translation.
+/// Best-effort offline translation of clearly English OCR. Preserve the original
+/// OCR text and do not guess the language of short, numeric or ambiguous labels.
+pub fn translate_english_ocr(evidence: &mut Value) -> Result<()> {
+    let Some(frames) = evidence["frames"].as_array_mut() else { return Ok(()) };
+    let mut ids = Vec::new();
+    let mut texts = Vec::new();
+    let common = ["the", "a", "an", "to", "of", "and", "in", "on", "with", "for", "is", "are", "you", "your", "this", "that", "it", "not", "or", "as", "be", "can", "will", "from", "at"];
+    for (i, frame) in frames.iter().enumerate() {
+        let Some(text) = frame["ocr_text"].as_str() else { continue };
+        let words: Vec<_> = text.split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect();
+        let alphabetic = text.chars().filter(|c| c.is_alphabetic()).count();
+        let ascii = text.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        let hits = words.iter().filter(|word| common.contains(&word.as_str())).count();
+        if words.len() >= 5 && alphabetic > 0 && ascii * 100 >= alphabetic * 95 && hits >= 2 {
+            ids.push(i);
+            texts.push(one_line(text));
+        }
+    }
+    if texts.is_empty() { return Ok(()) }
+    let translated = local_en_ru(&texts)?;
+    for (i, text) in ids.into_iter().zip(translated) {
+        frames[i]["ocr_translation_ru"] = json!(text);
+    }
+    Ok(())
+}
+
 pub fn original_transcript(source: &Transcript) -> String {
     let texts: Vec<_> = source.segments.iter().map(|s| one_line(&s.text)).collect();
     if texts.iter().all(String::is_empty) {
@@ -215,14 +242,19 @@ pub fn prepare_transcript(source: &Transcript) -> Result<PreparedText> {
 // Take only the intended fields; do not send arbitrary metadata, paths, or images.
 fn visual_lines(value:&Value)->Vec<String>{
     value["frames"].as_array().into_iter().flatten().filter_map(|f|{
-        let ts=f["timestamp_s"].as_f64().filter(|s|s.is_finite() && *s>=0.)?;
+        let label = if let Some(n) = f["slide_number"].as_u64().filter(|n| *n > 0) {
+            format!("Слайд {n}")
+        } else {
+            let ts = f["timestamp_s"].as_f64().filter(|s|s.is_finite() && *s>=0.)?;
+            stamp(ts)
+        };
         let mut fields=Vec::new();
-        for (key,label) in [("ocr_text","надпись (OCR)"),("observation_ru","наблюдение"),("interpretation_ru","предположение")]{
+        for (key,label) in [("ocr_translation_ru","машинный перевод надписи"),("observation_ru","наблюдение"),("interpretation_ru","предположение"),("ocr_text","надпись (OCR)")]{
             if let Some(t)=f[key].as_str().filter(|s|!s.trim().is_empty()){
                 fields.push(format!("{}: {}",label,one_line(t)));
             }
         }
-        (!fields.is_empty()).then(||format!("[{}] {}",stamp(ts),fields.join("; ")))
+        (!fields.is_empty()).then(||format!("[{}] {}",label,fields.join("; ")))
     }).collect()
 }
 
@@ -340,6 +372,16 @@ mod tests{
         assert!(out.contains("en"));
     }
 
+    #[test]
+    fn photo_evidence_uses_slide_labels_not_video_time() {
+        let v = json!({"frames":[{"slide_number":3,"ocr_text":"READ THIS","ocr_translation_ru":"Прочитайте это"}]});
+        let lines = visual_lines(&v);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("[Слайд 3]"));
+        assert!(lines[0].contains("READ THIS"));
+        assert!(lines[0].contains("Прочитайте это"));
+    }
+
     #[test] fn evidence_whitelist(){
         let v=json!({"frames":[{"timestamp_s":3.0,"ocr_text":"20%","raw_path":"PRIVATE","image":"base64"}],"key":"PRIVATE"});
         let out=visual_lines(&v).join(" ");
@@ -383,9 +425,10 @@ mod tests{
 
     /// The environment is offline after setup. Run explicitly on a machine with local weights installed.
     #[test] #[ignore="requires scripts/text_setup.py weights"] fn real_local_translation_smoke(){
-        let text=local_en_ru(&["The blue bag costs ten dollars.".into()]).unwrap();
-        assert_eq!(text.len(),1);assert!(text[0].to_lowercase().contains("сумк"));
+        let text=local_en_ru(&["The blue bag costs ten dollars.".into(), "Uncertainty isn’t the same thing as rejection.".into(), "Uncertainty isn•t the same thing as rejection.".into()]).unwrap();
+        assert_eq!(text.len(),3);assert!(text[0].to_lowercase().contains("сумк"));
         assert!(text[0].contains("10") || text[0].contains("десять"));assert!(!text[0].contains("blue"));
+        assert!(text[1].contains("не то")); assert!(text[2].contains("не то"));
     }
 
 }

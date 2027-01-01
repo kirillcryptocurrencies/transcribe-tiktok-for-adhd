@@ -1,5 +1,6 @@
 mod asr;
 mod media;
+mod photo;
 mod telegram;
 mod text_analysis;
 mod vision;
@@ -109,7 +110,133 @@ fn selected_indices(length: usize, maximum: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Photo posts are not videos: slide numbers are never represented as timecodes.
+/// Only the public image assets are fetched; no accompanying audio is requested.
+fn run_photo_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
+    let workspace = tempfile::Builder::new().prefix("tta-job-").tempdir()?;
+    let slides = photo::prepare_photo(input, workspace.path())
+        .map_err(|_| anyhow::anyhow!("Не удалось получить общедоступные изображения карусели TikTok."))?;
+    let notice = "Это фотокарусель; аудиодорожка не загружалась.";
+    let (ocr, paths) = match vision::ocr_stage(&slides) {
+        Ok(v) => v,
+        Err(_) => (vision::VisionReport {
+            frames: vec![],
+            warnings: vec!["OCR слайдов не выполнен.".into()],
+        }, vec![]),
+    };
+    let mut original_evidence=serde_json::to_value(&ocr)?;
+    // The first user-visible document is the original OCR, not a fictional speech transcript.
+    let mut original_text=format!("{notice} Оригинальные надписи со слайдов (OCR):\n\n");
+    if let Some(frames) = original_evidence["frames"].as_array() {
+        for frame in frames {
+            let number=frame["timestamp_s"].as_f64().unwrap_or(0.0) as usize;
+            original_text.push_str(&format!("[Слайд {number}]\n{}\n\n", frame["ocr_text"].as_str().unwrap_or("Текст не распознан.")));
+        }
+    }
+    delivery.original(&original_text)?;
+    let mut warnings = Vec::new();
+    if text_analysis::translate_english_ocr(&mut original_evidence).is_err() {
+        warnings.push("Локальный перевод английских надписей не выполнен; сохранён оригинал OCR.".into());
+    }
+    let mut russian_text=format!("{notice} Русская версия надписей (машинный перевод явно английского текста, оригинал OCR сохранён отдельно):\n\n");
+    if let Some(frames) = original_evidence["frames"].as_array() {
+        for frame in frames {
+            let number=frame["timestamp_s"].as_f64().unwrap_or(0.0) as usize;
+            let text = frame["ocr_translation_ru"].as_str().or_else(|| frame["ocr_text"].as_str()).unwrap_or("Текст не распознан.");
+            let label=if frame["ocr_translation_ru"].is_string() { "Машинный перевод" } else { "Оригинал OCR / без перевода" };
+            russian_text.push_str(&format!("[Слайд {number}: {label}]\n{text}\n\n"));
+        }
+    }
+    delivery.transcript(&russian_text)?;
+    let transcript = PreparedText { txt: "".into(), is_russian: true, note: None };
+    let vision = match vision::describe_stage(ocr, paths) {
+        Ok(v) => v,
+        Err(_) => vision::VisionReport {
+            frames: vec![],
+            warnings: vec!["Автоматический разбор слайдов недоступен.".into()],
+        }
+    };
+    for warning in &vision.warnings {
+        if warning.contains("Описания модели относятся только") {
+            warnings.push("Модель описывает до 8 выбранных слайдов; детали и числа могут быть ошибочны.".into());
+        } else {
+            warnings.push(warning.clone());
+        }
+    }
+    let mut evidence = serde_json::to_value(&vision)?;
+    // Join the independently delivered OCR translations by exact slide number.
+    if let (Some(new),Some(old)) = (evidence["frames"].as_array_mut(), original_evidence["frames"].as_array()) {
+        for frame in new {
+            if let Some(value) = old.iter().find(|f| f["timestamp_s"] == frame["timestamp_s"]).and_then(|f|f["ocr_translation_ru"].as_str()) {
+                frame["ocr_translation_ru"] = json!(value);
+            }
+        }
+    }
+    let mut scenes = format!("Фотокарусель TikTok. Слайдов: {}.\n\n", slides.len());
+    if let Some(frames) = evidence["frames"].as_array_mut() {
+        for frame in frames {
+            let number = frame.get("timestamp_s").and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+            if let Some(obj) = frame.as_object_mut() {
+                obj.remove("timestamp_s");
+                obj.insert("slide_number".into(), json!(number));
+            }
+            scenes.push_str(&format!("[Слайд {number}]\n"));
+            for (key, label) in [
+                ("ocr_text", "Текст на слайде (OCR)"),
+                ("ocr_translation_ru", "Машинный перевод надписи"),
+                ("observation_ru", "Наблюдение"),
+                ("interpretation_ru", "Интерпретация")
+            ] {
+                if let Some(t) = frame[key].as_str() {
+                    scenes.push_str(&format!("{label}: {t}\n"));
+                }
+            }
+            if frame["ocr_text"].is_null() && frame["observation_ru"].is_null() && frame["interpretation_ru"].is_null() {
+                scenes.push_str("Описание недоступно.\n");
+            }
+            scenes.push('\n');
+        }
+    }
+    if !warnings.is_empty() {
+        scenes.push_str("Ограничения и предупреждения:\n");
+        for warning in &warnings { scenes.push_str(&format!("- {warning}\n")); }
+    }
+    evidence["warnings"] = json!(warnings);
+    let summary = text_analysis::summarize(&transcript, &evidence)
+        .unwrap_or_else(|_| "Автоматическая выжимка недоступна. Смотрите разбор слайдов.".into());
+    delivery.summary(&summary)?;
+    delivery.scenes(&scenes)?;
+    let indices = selected_indices(slides.len(), 12);
+    for (number, index) in indices.iter().enumerate() {
+        let (slide, path) = &slides[*index];
+        delivery.photo(path, &format!("Слайд {}", *slide as usize), number + 1)?;
+    }
+    let source_link = url::Url::parse(input).ok().map(|mut link| {
+        link.set_query(None); link.set_fragment(None); link.to_string()
+    });
+    let ocr_count=evidence["frames"].as_array().map(|frames|frames.iter().filter(|f| f["ocr_text"].is_string()).count()).unwrap_or(0);
+    let translated_count=evidence["frames"].as_array().map(|frames|frames.iter().filter(|f| f["ocr_translation_ru"].is_string()).count()).unwrap_or(0);
+    delivery.report(&json!({
+        "source_kind": "photo_carousel",
+        "source_link": source_link,
+        "duration_seconds": null,
+        "slide_count": slides.len(),
+        "audio_requested": false,
+        "speech_transcript_applicable": false,
+        "russian_transcript_available": null,
+        "slides_with_ocr": ocr_count,
+        "slides_with_machine_translation": translated_count,
+        "status": if warnings.is_empty() { "completed" } else { "partial" },
+        "warnings": warnings,
+        "vision": evidence,
+        "delivered_keyframes": indices.len(),
+    }))?;
+    workspace.close().context("удаление временных изображений")?;
+    Ok(())
+}
+
 fn run_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
+    if photo::is_photo_url(input) { return run_photo_analysis(input, delivery); }
     // All downloaded material and temporary media belong to this fresh job directory.
     // TempDir removes it even when a processing stage fails. Local caller inputs are read-only.
     let workspace = tempfile::Builder::new().prefix("tta-job-").tempdir()?;
@@ -245,6 +372,7 @@ fn run_analysis(input: &str, delivery: &mut dyn Delivery) -> Result<()> {
     };
     delivery.report(&json!({
         "source_link": source_link,
+        "source_kind": "video",
         "duration_seconds": prepared.duration_s,
         "audio_present": prepared.audio.is_some(),
         "detected_source_language": raw.as_ref().map(|t| t.language.clone()),

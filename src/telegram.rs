@@ -16,7 +16,7 @@ const CAPTION_LIMIT: usize = 1000;
 const RESPONSE_BYTES: u64 = 1 << 20;
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PHOTO_BYTES: u64 = 9_000_000;
-const HELP: &str = "Пришли одну ссылку на доступный TikTok длительностью до 30 минут. Сначала придёт оригинальный транскрипт в TXT, потом русский перевод в TXT, затем выжимка и разбор с кадрами.";
+const HELP: &str = "Пришли ссылку на доступное видео TikTok до 30 минут или фотокарусель. Сначала придёт оригинальный транскрипт в TXT, потом русский перевод в TXT, затем выжимка и разбор с кадрами.";
 const ACK: &str = "Ссылка принята. Готовлю оригинальный транскрипт, затем перевод и разбор кадров.";
 const JOB_ERROR: &str = "Не удалось получить или обработать этот TikTok. Проверь доступность ссылки и длительность до 30 минут. Если ролик подходит, проверь локальные инструменты через doctor.";
 const PARTIAL_ERROR: &str = "Транскрипт уже отправлен. Остальной разбор не удалось завершить.";
@@ -277,7 +277,7 @@ where F: FnMut(&str, &mut TelegramSink<'_>) -> Result<()> {
     let text = msg.text.as_deref().unwrap_or("").trim();
     if matches!(text, "/start" | "/help") { return api.message(user, HELP); }
     if text.len() > 4096 || crate::media::validate_tiktok_url(text).is_err() {
-        return api.message(user, "Нужна одна HTTPS-ссылка на ролик TikTok. Другие платформы, произвольные адреса и файлы в этом режиме не принимаются.");
+        return api.message(user, "Нужна одна HTTPS-ссылка на ролик или фотокарусель TikTok. Другие платформы, произвольные адреса и файлы в этом режиме не принимаются.");
     }
     api.message(user, ACK)?;
     let mut sink = TelegramSink { api, chat: user, original_sent: false, transcript_sent: false };

@@ -1,6 +1,7 @@
 """Read a JSON list of short speech segments on stdin; emit one translation per segment."""
 from pathlib import Path
 import json
+import re
 import sys
 import ctranslate2
 import sentencepiece
@@ -18,11 +19,17 @@ def main():
     groups = []
     units = []
     for text in texts:
-        words = src.encode(text, out_type=str)
+        # Normalize typographic/OCR apostrophes in the translation copy only.
+        # The source transcript is kept unchanged; this prevents dropped negation
+        # on contractions such as isn’t / isn•t, a measured local-model error.
+        text = text.translate(str.maketrans({"’": "'", "‘": "'", "ʼ": "'"}))
+        text = re.sub(r"(?<=[A-Za-z])[•·](?=[A-Za-z])", "'", text)
         start = len(units)
-        # Keep sub-batches below encoder/decoder truncation limits.
-        for i in range(0,len(words),128):
-            units.append(words[i:i+128]+["</s>"])
+        # Keep complete sentences together where possible, then bound token count.
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            words = src.encode(sentence, out_type=str)
+            for i in range(0,len(words),128):
+                units.append(words[i:i+128]+["</s>"])
         groups.append((start,len(units)))
     results = translator.translate_batch(units, max_batch_size=6, beam_size=2, max_decoding_length=300) if units else []
     decoded = [tgt.decode(r.hypotheses[0]).strip() for r in results]

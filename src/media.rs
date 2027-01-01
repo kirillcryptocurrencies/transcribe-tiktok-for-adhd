@@ -65,7 +65,9 @@ fn clean_link(input: &str) -> Result<String> {
     Ok(u.to_string())
 }
 
-pub fn validate_tiktok_url(input: &str) -> Result<()> { clean_link(input).map(drop) }
+pub fn validate_tiktok_url(input: &str) -> Result<()> {
+    if crate::photo::is_photo_url(input) { Ok(()) } else { clean_link(input).map(drop) }
+}
 
 // Drain both pipes concurrently. Never buffer arbitrarily large logs in memory.
 fn capture(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<Vec<u8>>> {
