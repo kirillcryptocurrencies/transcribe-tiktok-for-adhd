@@ -6,14 +6,14 @@ Turn short-form video into something you can read at your own pace.
 
 ## Goal
 
-Send a TikTok link to a Telegram bot and receive all of the following automatically, in Russian:
+Send a TikTok link (up to 30 minutes) to a Telegram bot and receive all of the following automatically, in Russian:
 
-- The complete timestamped transcript first, translated when necessary.
+- The complete timestamped transcript first, as a TXT attachment, translated when necessary.
 - A short, text-first summary when analysis completes.
 - A detailed scene-by-scene explanation, including on-screen text, memes, charts, visible actions and representative key frames, even if nobody speaks.
 - Clear indications of uncertain or missing information.
 
-The initial release is a private single-user test, followed by wider access after validation. See [requirements.md](requirements.md) for the confirmed MVP requirements and acceptance checks.
+Downloaded source videos and temporary processing files are removed after the job. The initial release is a private single-user test, followed by wider access after validation. See [requirements.md](requirements.md) for the confirmed MVP requirements and acceptance checks.
 
 The project is designed for people who prefer reading to watching videos. It is not a medical tool or a treatment for ADHD.
 

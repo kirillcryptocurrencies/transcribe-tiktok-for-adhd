@@ -31,3 +31,7 @@
 ## MVP requirements confirmed
 
 TikTok only at first; automatic Russian transcript first, then summary, visual breakdown and key frames. Visual analysis must also work without speech. Private test first, public access later. See [requirements.md](requirements.md). The implementation is still pending.
+
+## Additional MVP decisions
+
+30-minute maximum video duration; UTF-8 TXT transcript delivery; clean up downloaded source video and temporary processing files after each job. Consider external text-service integration later. Performance at 30 minutes is not yet verified.
